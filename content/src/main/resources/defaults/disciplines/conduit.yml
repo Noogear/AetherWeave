@@ -1,0 +1,11 @@
+id: conduit
+domain: combat
+name: "<gradient:#38bdf8:#818cf8>灵纹织脉</gradient>"
+lore: "元素弹道、霜火引爆、雷弧连锁、法阵护盾与星落聚爆 —— 以魔力编织法术之脉"
+icon: AMETHYST_CLUSTER
+order: 2
+max-level: 50
+xp-formula: "110 * (level ^ 1.45)"
+points-per-level: "1"
+bossbar-color: BLUE
+advancement-background: "minecraft:gui/advancements/backgrounds/end"

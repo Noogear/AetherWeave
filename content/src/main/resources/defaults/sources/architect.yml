@@ -1,0 +1,9 @@
+discipline: architect
+default:
+  anti-abuse:
+    max-xp-per-minute: 520
+    pressure: { threshold: 240, reset-after: 2m, multiplier: 0.35 }
+sources:
+  build_place:  { on: block_place, count: events, count-every: 4, xp: "8 * count_amount" }
+  demolish_work: { on: block_break, when: ["holding:#pickaxes"], count: events, count-every: 8, xp: "7 * count_amount" }
+  vertical_hop: { on: jump, when: ["standing-on:managed:elevator"], count: events, count-every: 1, xp: "10" }

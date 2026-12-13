@@ -1,0 +1,11 @@
+id: kinetic
+domain: combat
+name: "<gradient:#f97316:#ef4444>锋势织脉</gradient>"
+lore: "近战招架、斩波、飞斧、灵矢与疾风位移 —— 追求打击感与精准动作的武技之脉"
+icon: IRON_SWORD
+order: 1
+max-level: 50
+xp-formula: "110 * (level ^ 1.45)"
+points-per-level: "1"
+bossbar-color: RED
+advancement-background: "minecraft:gui/advancements/backgrounds/nether"

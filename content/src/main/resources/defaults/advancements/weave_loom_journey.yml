@@ -1,0 +1,53 @@
+tab:
+  id: aetherweave:loom_journey
+  title: '<lang:weave:advancement-journey.title>'
+  icon: LOOM
+  default-visibility: vanilla
+nodes:
+  attune:
+    title: '<lang:weave:advancement-journey.attune>'
+    description: '<lang:weave:advancement-journey.attune-hint>'
+    icon: BOOK
+    visibility: always
+    points: 5
+    objective: {trigger: 'weave:skill_level', mode: STATEFUL_VALUE, value-var: level, target: 1}
+  practice:
+    parent: attune
+    title: '<lang:weave:advancement-journey.practice> {tier_roman}'
+    description: '<lang:weave:advancement-journey.practice-hint> {target}'
+    icon: BLAZE_ROD
+    objective: {trigger: 'weave:skill_cast'}
+    tags: [weave, practice]
+    tiers:
+      - points: 5
+        objective: {target: 10}
+      - points: 10
+        frame: goal
+        objective: {target: 50}
+        rewards: ['weave_dust: 16']
+  forge:
+    parent: attune
+    title: '<lang:weave:advancement-journey.forge>'
+    description: '<lang:weave:advancement-journey.forge-hint>'
+    icon: ANVIL
+    points: 5
+    objective: {trigger: 'weave:rune_forge'}
+    rewards: ['weave_rune: augment:chain_conduit']
+  catalogue:
+    parent: forge
+    title: '<lang:weave:advancement-journey.catalogue>'
+    description: '<lang:weave:advancement-journey.catalogue-hint>'
+    icon: AMETHYST_CLUSTER
+    points: 15
+    objective: {trigger: 'weave:owned_runes', mode: STATEFUL_VALUE, value-var: count, target: 5}
+  resonance:
+    parent: attune
+    title: '<lang:weave:advancement-journey.resonance>'
+    description: '<lang:weave:advancement-journey.resonance-hint>'
+    icon: ECHO_SHARD
+    points: 15
+    frame: challenge
+    visibility: parent-granted
+    silhouette: true
+    silhouette-hint: '<lang:weave:advancement-journey.resonance-preview>'
+    objective: {trigger: 'weave:resonance_activate'}

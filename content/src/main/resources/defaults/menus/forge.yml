@@ -1,0 +1,83 @@
+# 以太织造台（使用原版/CE材料 + 经验 + 以太织丝合成可交易实体符文与连携桥）
+title: '<lang:ui.forge.title>'
+options:
+  min-click-delay: 100
+layout:
+  - '.........'
+  - '.........'
+  - '.........'
+  - '.........'
+  - '#########'
+  - 'R#<D#I#>#'
+icons:
+  '#':
+    display:
+      material: GRAY_STAINED_GLASS_PANE
+      name: ' '
+      hide-tooltip: true
+  '.':
+    source: 'weave:forge-recipes'
+    empty-icon: 'X'
+    display:
+      name: '<lang:ui.forge.entry-name>'
+      lore:
+        - '<lang:ui.forge.entry-lore>'
+    actions:
+      left:
+        - 'call: weave:forge-craft'
+  'X':
+    display:
+      material: AIR
+  'R':
+    display:
+      material: LOOM
+      name: '<lang:ui.forge.back-loom-name>'
+      lore:
+        - '<lang:ui.forge.back-loom-lore>'
+    actions:
+      all:
+        - 'call: weave:open-loom'
+  'D':
+    display:
+      material: GLOWSTONE_DUST
+      glow: true
+      name: '<lang:ui.forge.dust-name>'
+      lore:
+        - '<lang:ui.forge.dust-lore>'
+    actions:
+      left:
+        - 'call: weave:forge-withdraw-dust 1'
+      shift-left:
+        - 'call: weave:forge-withdraw-dust 10'
+  'I':
+    display:
+      material: ENCHANTED_BOOK
+      name: '<lang:ui.forge.info-name>'
+      lore:
+        - '<lang:ui.forge.info-lore>'
+  '<':
+    icons:
+      - condition: '{page.has_prev} == false'
+        display:
+          material: GRAY_STAINED_GLASS_PANE
+          name: ' '
+          hide-tooltip: true
+    display:
+      material: ARROW
+      name: '<lang:ui.common.prev>'
+    actions:
+      all:
+        - 'page: prev'
+  '>':
+    icons:
+      - condition: '{page.has_next} == false'
+        display:
+          material: GRAY_STAINED_GLASS_PANE
+          name: ' '
+          hide-tooltip: true
+    display:
+      material: ARROW
+      name: '<lang:ui.common.next>'
+    actions:
+      all:
+        - 'page: next'

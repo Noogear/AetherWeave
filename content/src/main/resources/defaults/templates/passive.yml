@@ -1,0 +1,10 @@
+name: "<#4ade80>{skill}</#4ade80>"
+icon: BOOK
+lore: "提供 <#4ade80>+{bonus}</#4ade80> 额外生命上限。"
+max-level: 5
+tags: [skill.passive]
+vars:
+  bonus: { value: "2 * level", unit: "点" }
+on-passive:
+  do:
+    - attribute: { id: max_health, add: bonus }

@@ -1,0 +1,11 @@
+id: arcanum
+domain: world
+name: "<gradient:#a855f7:#38bdf8>秘典织脉</gradient>"
+lore: "铁砧破限省费、附魔词条重随、去诅咒、便携三联工坊、全包修补、魔药延展与暗影分身 —— 器灵博学之脉"
+icon: ENCHANTING_TABLE
+order: 7
+max-level: 50
+xp-formula: "105 * (level ^ 1.45)"
+points-per-level: "1"
+bossbar-color: WHITE
+advancement-background: "minecraft:gui/advancements/backgrounds/husbandry"

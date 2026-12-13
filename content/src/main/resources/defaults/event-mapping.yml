@@ -1,0 +1,10 @@
+# 第三方插件事件别名映射
+# 映射后可直接在任意技能 YAML 中使用 `on-<alias>:` 触发器。
+# 示例（默认注释，安装对应插件后取消注释即可）：
+# events:
+#   island_level_up:
+#     class: com.example.sky.IslandLevelUpEvent
+#     player: getPlayer
+#     priority: NORMAL
+#     ignore-cancelled: true
+events: {}

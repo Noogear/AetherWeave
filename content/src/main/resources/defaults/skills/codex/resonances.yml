@@ -1,0 +1,325 @@
+# 15 项跨织脉共鸣（在以太织机 5×7 矩阵中将两条不同织脉的技能相邻或用连携桥连通即可自动激活，零额外负载！）
+skills:
+  spellblade:
+    name: "<gradient:#f97316:#38bdf8>共鸣 · 魔刃交响</gradient>"
+    icon: DIAMOND_SWORD
+    glow: true
+    tree: codex
+    conflict-group: resonance
+    lore:
+      brief: "锋势 × 灵纹 跨织脉共鸣"
+      detail: "近战暴击额外追加奥术魔伤并回复护盾，元素强度 +10"
+    require:
+      disciplines: { kinetic: 10, conduit: 10 }
+    advancement: { frame: CHALLENGE }
+    tags: [skill.resonance, skill.passive, skill.reactive]
+    on-passive:
+      do: [{ stat: { id: elemental_power, add: 10 } }]
+    on-crit:
+      cd: 2s
+      target: victim
+      do:
+        - damage: { amount: "5 + stat(elemental_power) * 0.25", element: magic, source-tag: resonance.spellblade }
+        - to: self
+          run: [{ shield: 3 }]
+
+  phantom_blade:
+    name: "<gradient:#f97316:#eab308>共鸣 · 幻影流刃</gradient>"
+    icon: FEATHER
+    glow: true
+    tree: codex
+    conflict-group: resonance
+    lore:
+      brief: "锋势 × 时空 跨织脉共鸣"
+      detail: "常驻闪避率 +10% 与冷却急速 +10%，暴击时获得 2 秒迅捷 II"
+    require:
+      disciplines: { kinetic: 10, chronos: 10 }
+    advancement: { frame: CHALLENGE }
+    tags: [skill.resonance, skill.passive, skill.reactive]
+    on-passive:
+      do:
+        - stat: { id: dodge_chance, add: 0.10 }
+        - stat: { id: cooldown_haste, add: 0.10 }
+    on-crit:
+      cd: 3s
+      target: self
+      do: [{ potion: "speed 2 2s" }]
+
+  crimson_reaper:
+    name: "<gradient:#ef4444:#991b1b>共鸣 · 猩红收割者</gradient>"
+    icon: NETHERITE_AXE
+    glow: true
+    tree: codex
+    conflict-group: resonance
+    lore:
+      brief: "锋势 × 蚀血 跨织脉共鸣"
+      detail: "常驻生命汲取 +8%，击杀敌人立即回复 4 点生命并震伤周围 4 格敌人"
+    require:
+      disciplines: { kinetic: 10, sanguine: 10 }
+    advancement: { frame: CHALLENGE }
+    tags: [skill.resonance, skill.passive, skill.reactive]
+    on-passive:
+      do: [{ stat: { id: lifesteal, add: 0.08 } }]
+    on-kill:
+      cd: 2s
+      do:
+        - to: self
+          run: [{ heal: 4 }]
+        - to: { type: sphere, radius: 4, team: enemy, max: 6 }
+          run: [{ damage: { amount: 5, element: physical, source-tag: resonance.crimson_reaper } }]
+
+  sky_striker:
+    name: "<gradient:#f97316:#fbbf24>共鸣 · 凌空战匠</gradient>"
+    icon: WIND_CHARGE
+    glow: true
+    tree: codex
+    conflict-group: resonance
+    lore:
+      brief: "锋势 × 匠构 跨织脉共鸣"
+      detail: "腾空或下坠时攻击伤害提高 25%，落地摔落伤害减半"
+    require:
+      disciplines: { kinetic: 10, architect: 10 }
+    advancement: { frame: CHALLENGE }
+    tags: [skill.resonance, skill.reactive]
+    on-melee-attack:
+      when: ["!on-ground"]
+      modifiers:
+        damage: "* 1.25"
+    on-fall-land:
+      modifiers:
+        damage: "* 0.5"
+
+  shadow_duelist:
+    name: "<gradient:#ef4444:#a855f7>共鸣 · 秘典剑影</gradient>"
+    icon: AMETHYST_SHARD
+    glow: true
+    tree: codex
+    conflict-group: resonance
+    lore:
+      brief: "锋势 × 秘典 跨织脉共鸣"
+      detail: "主手武器每拥有 1 种附魔，近战伤害额外 +0.8 且常驻暴击率 +8%"
+    require:
+      disciplines: { kinetic: 10, arcanum: 10 }
+    advancement: { frame: CHALLENGE }
+    tags: [skill.resonance, skill.passive, skill.reactive]
+    on-passive:
+      do: [{ stat: { id: crit_chance, add: 0.08 } }]
+    on-melee-attack:
+      when: ["held_enchant_count > 0"]
+      modifiers:
+        damage: "+ held_enchant_count * 0.8"
+
+  blood_flame:
+    name: "<gradient:#38bdf8:#dc2626>共鸣 · 血焰织咒</gradient>"
+    icon: MAGMA_CREAM
+    glow: true
+    tree: codex
+    conflict-group: resonance
+    lore:
+      brief: "灵纹 × 蚀血 跨织脉共鸣"
+      detail: "每次施法回复 2 点生命，击杀目标时引发 4 格烈焰爆燃"
+    require:
+      disciplines: { conduit: 10, sanguine: 10 }
+    advancement: { frame: CHALLENGE }
+    tags: [skill.resonance, skill.reactive]
+    on-skill-cast:
+      cd: 2s
+      target: self
+      do: [{ heal: 2 }]
+    on-kill:
+      cd: 2s
+      do:
+        - to: { type: sphere, radius: 4, team: enemy, max: 6 }
+          run:
+            - damage: { amount: 5, element: fire, source-tag: resonance.blood_flame }
+            - ignite: 3s
+
+  storm_angler:
+    name: "<gradient:#38bdf8:#4ade80>共鸣 · 碧潮雷歌</gradient>"
+    icon: HEART_OF_THE_SEA
+    glow: true
+    tree: codex
+    conflict-group: resonance
+    lore:
+      brief: "灵纹 × 丰饶 跨织脉共鸣"
+      detail: "垂钓上钩或收获成熟作物有概率触发自然甘霖治疗队友并催熟 5 格作物"
+    require:
+      disciplines: { conduit: 10, verdant: 10 }
+    advancement: { frame: CHALLENGE }
+    tags: [skill.resonance, skill.reactive]
+    on-fish:
+      when: ["chance(45%)"]
+      do:
+        - to: { type: sphere, radius: 7, team: ally, max: 6 }
+          run: [{ heal: 5 }]
+        - bonemeal: 5
+      vfx: [{ ref: nature_bloom }]
+    on-harvest:
+      when: ["chance(12%)"]
+      cd: 4s
+      do: [{ bonemeal: 4 }]
+
+  aether_architect:
+    name: "<gradient:#22d3ee:#c084fc>共鸣 · 以太织构师</gradient>"
+    icon: NETHER_STAR
+    glow: true
+    tree: codex
+    conflict-group: resonance
+    lore:
+      brief: "灵纹 × 秘典 终局织机共鸣"
+      detail: "织机中心 3×3 全部视作枢纽锚点（符文范围 +1 格），全盘符文负载降低 30%，元素强度 +12"
+    require:
+      disciplines: { conduit: 10, arcanum: 10 }
+    advancement: { frame: CHALLENGE }
+    tags: [skill.resonance, skill.passive, synergy.center_hubs, synergy.augment_discount]
+    on-passive:
+      do: [{ stat: { id: elemental_power, add: 12 } }]
+
+  chrono_architect:
+    name: "<gradient:#eab308:#f472b6>共鸣 · 时序建筑师</gradient>"
+    icon: CLOCK
+    glow: true
+    tree: codex
+    conflict-group: resonance
+    lore:
+      brief: "时空 × 匠构 跨织脉共鸣"
+      detail: "常驻冷却急速 +14%、方块交互距离 +1.5 格与采掘急速 +20%"
+    require:
+      disciplines: { chronos: 10, architect: 10 }
+    advancement: { frame: CHALLENGE }
+    tags: [skill.resonance, skill.passive]
+    on-passive:
+      do:
+        - stat: { id: cooldown_haste, add: 0.14 }
+        - attribute: { id: block_interaction_range, add: 1.5 }
+        - stat: { id: mining_speed, add: 0.20 }
+
+  rift_warden:
+    name: "<gradient:#c084fc:#dc2626>共鸣 · 裂隙血卫</gradient>"
+    icon: CHORUS_FRUIT
+    glow: true
+    tree: codex
+    conflict-group: resonance
+    lore:
+      brief: "时空 × 蚀血 跨织脉共鸣"
+      detail: "受到伤害时获得短时护盾与迅捷，每 8 秒受击自动生成一颗治疗血珠"
+    require:
+      disciplines: { chronos: 10, sanguine: 10 }
+    advancement: { frame: CHALLENGE }
+    tags: [skill.resonance, skill.reactive]
+    on-damaged:
+      cd: 8s
+      do:
+        - to: self
+          run: [{ shield: 4 }, { potion: "speed 1 3s" }]
+        - spawn-blood-globe: { heal: 5, duration: 8s }
+
+  chrono_enchanter:
+    name: "<gradient:#eab308:#a855f7>共鸣 · 时光秘学者</gradient>"
+    icon: ENCHANTED_BOOK
+    glow: true
+    tree: codex
+    conflict-group: resonance
+    lore:
+      brief: "时空 × 秘典 跨织脉共鸣"
+      detail: "附魔或铁砧锻造时将经验回馈全部织脉并获得 12 秒急迫 II"
+    require:
+      disciplines: { chronos: 10, arcanum: 10 }
+    advancement: { frame: CHALLENGE }
+    tags: [skill.resonance, skill.reactive]
+    on-enchant:
+      do:
+        - share-xp-all: { amount: 24 }
+        - to: self
+          run: [{ potion: "haste 2 12s" }]
+    on-anvil-take:
+      cd: 6s
+      do:
+        - share-xp-all: { amount: 16 }
+        - to: self
+          run: [{ potion: "haste 2 10s" }]
+
+  warden_of_isle:
+    name: "<gradient:#4ade80:#fbbf24>共鸣 · 空岛守望者</gradient>"
+    icon: GRASS_BLOCK
+    glow: true
+    tree: codex
+    conflict-group: resonance
+    lore:
+      brief: "丰饶 × 匠构 跨织脉共鸣"
+      detail: "常驻采掘急速 +30%、建造臂长 +1.5 格与秘宝幸运 +1.5"
+    require:
+      disciplines: { verdant: 10, architect: 10 }
+    advancement: { frame: CHALLENGE }
+    tags: [skill.resonance, skill.passive]
+    on-passive:
+      do:
+        - stat: { id: mining_speed, add: 0.30 }
+        - attribute: { id: block_interaction_range, add: 1.5 }
+        - stat: { id: luck, add: 1.5 }
+
+  alchemical_botanist:
+    name: "<gradient:#4ade80:#a855f7>共鸣 · 炼金植术师</gradient>"
+    icon: POTION
+    glow: true
+    tree: codex
+    conflict-group: resonance
+    lore:
+      brief: "丰饶 × 秘典 跨织脉共鸣"
+      detail: "饮用药水时自动催熟周围 5 格作物并回复 4 点生命，常驻秘宝幸运 +1.5"
+    require:
+      disciplines: { verdant: 10, arcanum: 10 }
+    advancement: { frame: CHALLENGE }
+    tags: [skill.resonance, skill.passive, skill.reactive]
+    on-passive:
+      do: [{ stat: { id: luck, add: 1.5 } }]
+    on-drink-potion:
+      cd: 5s
+      do:
+        - bonemeal: 5
+        - to: self
+          run: [{ heal: 4 }]
+      vfx: [{ ref: nature_bloom }]
+
+  verdant_reaper:
+    name: "<gradient:#dc2626:#4ade80>共鸣 · 生息收割者</gradient>"
+    icon: GOLDEN_APPLE
+    glow: true
+    tree: codex
+    conflict-group: resonance
+    lore:
+      brief: "蚀血 × 丰饶 跨织脉共鸣"
+      detail: "收获作物时回复生命与饱食，击杀怪物有概率额外掉落丰饶战利品"
+    require:
+      disciplines: { sanguine: 10, verdant: 10 }
+    advancement: { frame: CHALLENGE }
+    tags: [skill.resonance, skill.reactive]
+    on-harvest:
+      cd: 3s
+      target: self
+      do: [{ heal: 2 }, { feed: 2 }]
+    on-kill:
+      when: ["chance(30%)"]
+      do: [{ roll-loot: "gathering:hunter_bonus" }]
+
+  void_mason:
+    name: "<gradient:#dc2626:#f472b6>共鸣 · 虚空堡垒匠</gradient>"
+    icon: OBSIDIAN
+    glow: true
+    tree: codex
+    conflict-group: resonance
+    lore:
+      brief: "蚀血 × 匠构 跨织脉共鸣"
+      detail: "常驻护甲 +3 与最大生命 +4，放置或挖掘时周期获得防御吸收护盾"
+    require:
+      disciplines: { sanguine: 10, architect: 10 }
+    advancement: { frame: CHALLENGE }
+    tags: [skill.resonance, skill.passive, skill.reactive]
+    on-passive:
+      do:
+        - attribute: { id: armor, add: 3 }
+        - attribute: { id: max_health, add: 4 }
+    on-block-place:
+      cd: 8s
+      target: self
+      do: [{ shield: 4 }]

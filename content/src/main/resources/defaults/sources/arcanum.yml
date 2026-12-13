@@ -1,0 +1,12 @@
+discipline: arcanum
+default:
+  anti-abuse:
+    max-xp-per-minute: 520
+    pressure: { threshold: 240, reset-after: 2m, multiplier: 0.35 }
+sources:
+  enchant_item:   { on: enchant,         count: events, count-every: 1, xp: "35" }
+  anvil_craft:    { on: anvil_take,      count: events, count-every: 1, xp: "26" }
+  grind_salvage:  { on: grindstone_take, count: events, count-every: 1, xp: "18" }
+  potion_sip:     { on: drink_potion,    count: events, count-every: 1, xp: "16" }
+  potion_throw:   { on: potion_splash,   count: events, count-every: 1, xp: "16" }
+  absorb_exp:     { on: exp_change,      count: events, count-every: 4, xp: "8 * count_amount" }

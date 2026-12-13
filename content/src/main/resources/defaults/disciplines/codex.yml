@@ -1,0 +1,10 @@
+id: codex
+domain: meta
+name: "<gradient:#22d3ee:#c084fc>共鸣图鉴</gradient>"
+lore: "将两条不同织脉的技能在以太织机矩阵中相邻摆放，即可自动唤醒跨系共鸣"
+icon: ENCHANTED_BOOK
+glow: true
+order: 0
+max-level: 100
+bossbar-color: PURPLE
+advancement-background: "minecraft:gui/advancements/backgrounds/end"

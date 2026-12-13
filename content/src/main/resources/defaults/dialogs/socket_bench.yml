@@ -1,0 +1,15 @@
+# 技能符文镶嵌台（传统槽位列表查看/操作）
+title: '<lang:ui.dialog.socket-title>'
+options:
+  columns: 1
+  after-action: close
+body:
+  summary: '{body_text}'
+buttons:
+  entry:
+    source: 'weave:socket-bench-entries'
+    label: '{row.label}'
+    actions: ['call: weave:socket-bench-pick {row.id}']
+exit:
+  label: '<lang:ui.dialog.back-detail>'
+  actions: ['call: weave:socket-bench-back']

@@ -1,0 +1,57 @@
+# 配装预设管理面板
+title: '<lang:ui.loadouts.title>'
+options:
+  min-click-delay: 100
+layout:
+  - '#########'
+  - '#.......#'
+  - '#.......#'
+  - 'R###N###C'
+icons:
+  '#':
+    display:
+      material: PURPLE_STAINED_GLASS_PANE
+      name: ' '
+      hide-tooltip: true
+  '.':
+    source: 'weave:loadouts'
+    empty-icon: 'X'
+    display:
+      material: BOOK
+      name: '<lang:ui.loadouts.entry-name>'
+      lore:
+        - '<lang:ui.loadouts.entry-lore>'
+    actions:
+      left:
+        - 'call: weave:loadout-click LEFT'
+      right:
+        - 'call: weave:loadout-click RIGHT'
+      shift-right:
+        - 'call: weave:loadout-click SHIFT_RIGHT'
+  'X':
+    display:
+      material: AIR
+  'R':
+    display:
+      material: ARROW
+      name: '<lang:ui.common.back>'
+    actions:
+      all:
+        - 'call: weave:open-hub'
+  'N':
+    display:
+      material: EMERALD
+      glow: true
+      name: '<lang:ui.loadouts.create-name>'
+      lore:
+        - '<lang:ui.loadouts.create-lore>'
+    actions:
+      all:
+        - 'call: weave:loadout-create'
+  'C':
+    display:
+      material: BARRIER
+      name: '<lang:ui.common.close>'
+    actions:
+      all:
+        - 'close'

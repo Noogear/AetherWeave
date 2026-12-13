@@ -1,0 +1,15 @@
+# 织机矩阵：选择当前激活的双脉共鸣
+title: '<lang:ui.dialog.loom-resonance-title>'
+options:
+  columns: 1
+  after-action: close
+body:
+  intro: '<lang:ui.dialog.loom-resonance-body>'
+buttons:
+  entry:
+    source: 'weave:loom-resonances'
+    label: '{row.label}'
+    actions: ['call: weave:loom-pick-resonance {row.id}']
+exit:
+  label: '<lang:ui.common.back>'
+  actions: ['call: weave:open-loom']

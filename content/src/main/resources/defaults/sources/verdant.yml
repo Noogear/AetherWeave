@@ -1,0 +1,13 @@
+discipline: verdant
+default:
+  anti-abuse:
+    ignore-placed: true
+    max-xp-per-minute: 560
+    pressure: { threshold: 260, reset-after: 2m, multiplier: 0.35 }
+sources:
+  crop_harvest: { on: harvest,     count: events, count-every: 2, xp: "11 * count_amount" }
+  timber_chop:  { on: block_break, when: ["block:#logs"], count: events, count-every: 2, xp: "10 * count_amount" }
+  ore_quarry:   { on: block_break, when: ["block:#ores"], count: events, count-every: 1, xp: "16" }
+  cobble_mine:  { on: block_break, when: ["block:#quarry_stone"], count: events, count-every: 6, xp: "9 * count_amount" }
+  angler_catch: { on: fish,        count: events, count-every: 1, xp: "22" }
+  compost_bin:  { on: compost,     count: events, count-every: 1, xp: "12" }

@@ -1,0 +1,23 @@
+# 织机矩阵：施法姿态偏好设置（Paper 原生布尔开关表单）
+title: '<lang:ui.dialog.stance-prefs-title>'
+options:
+  columns: 1
+  after-action: close
+body:
+  intro: '<lang:ui.dialog.stance-prefs-body>'
+inputs:
+  shift_f:
+    type: boolean
+    label: '<lang:ui.dialog.stance-prefs-shift-f>'
+    initial: '{shift_f}'
+  auto_exit:
+    type: boolean
+    label: '<lang:ui.dialog.stance-prefs-auto-exit>'
+    initial: '{auto_exit}'
+buttons:
+  save:
+    label: '<lang:ui.dialog.save-button>'
+    actions: ['call: weave:loom-save-stance']
+exit:
+  label: '<lang:ui.common.back>'
+  actions: ['call: weave:open-loom']

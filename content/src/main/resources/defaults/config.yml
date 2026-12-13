@@ -1,0 +1,174 @@
+# AetherWeave 全局配置
+locale: zh_CN
+
+# 全局默认技能学习模式：SKILL_POINTS（技能点） | CAPACITY（容量） | HYBRID（混合），可在各学科配置中单独覆盖
+budget-mode: HYBRID
+
+# 全局织机负载上限公式（CAPACITY / HYBRID 模式生效，可用变量：master_level, discipline_level, prestige）
+capacity-formula: "10 + floor(master_level / 2)"
+
+# 总等级升级所需经验与每次升级奖励的通用技能点
+master-xp-formula: "250 * (level ^ 1.4)"
+master-points-per-level: "1"
+
+# 洗点默认返还比例（0.0 ~ 1.0，可在单个技能中单独设置）
+default-refund-ratio: 1.0
+# 洗点遇到仍有后续已学技能的前置技能时，是否一并退回（false 则阻止洗点并提示）
+cascade-unlearn: false
+
+# 权限冷却折扣倍率（同时拥有多个权限时取最低倍率）
+cooldown:
+  privilege:
+    aetherweave.vip.1: 0.90
+    aetherweave.vip.2: 0.80
+
+# 互斥分组上限（同一分组内最多可同时生效的技能数量）
+conflict-groups:
+  resonance: 1
+
+# 技能进度成就页（独立于原版成就，不会影响玩家原有成就进度）
+advancements:
+  enabled: true
+  namespace: aetherweave
+  tab-open-hint: true
+
+# 界面提示与状态栏设置
+hud:
+  # 外部 ActionBar 接管插件兼容模式：auto（自动检测 CustomNameplates / BetterHUD） | off | force
+  external-actionbar-manager: auto
+  # 施法姿态 (Shift+F) 栏位渲染方式：actionbar | bossbar | external（交由 CustomNameplates PAPI 渲染）
+  stance-display: actionbar
+  idle-actionbar-enabled: true
+  idle-actionbar-interval-ticks: 20
+  # 资源全部回满后，状态栏自动隐藏的等待时间（设为 0s 则始终显示）
+  idle-hide-when-full-after: 3s
+  # 状态栏连续变化时的最短刷新间隔
+  actionbar-min-interval: 200ms
+  # 状态栏内容不变时的定时刷新间隔，避免提前淡出
+  actionbar-keep-alive: 1900ms
+  # 当其他插件显示状态栏提示时，本插件自动让位的时长（设为 0s 关闭）
+  actionbar-external-pause: 2500ms
+  xp-bossbar-enabled: true
+  xp-bossbar-duration-ticks: 60
+  # 连续获得经验时，经验条汇总刷新的间隔
+  xp-bossbar-min-interval: 250ms
+  xp-bossbar-overlay: NOTCHED_10
+  # 相同屏幕标题在该时间内仅显示一次
+  title-dedup-window: 200ms
+  charge-bar:
+    length: 10
+    filled-char: "█"
+    empty-char: "░"
+    filled-color: "<#fbbf24>"
+    empty-color: "<#334155>"
+
+# 以太织机世界方块与以太织丝物品设置（支持原版材质与 CraftEngine ce:<id>）
+loom:
+  blocks:
+    - LOOM
+  # 可选：自定义以太织丝物理物品模板（例如 "ce:aether_loom_dust"，留空则使用附魔光效萤石粉）
+  dust-item: ""
+  # 可选：5×7 织机矩阵空格/锚点/高亮底板图标（均支持原版材质或 CraftEngine ce:<id> 自定义贴图物品）
+  cell-icons:
+    locked: GRAY_STAINED_GLASS_PANE
+    empty: LIGHT_GRAY_STAINED_GLASS_PANE
+    energized: WHITE_STAINED_GLASS_PANE
+    hub: CYAN_STAINED_GLASS_PANE
+    overload: ORANGE_STAINED_GLASS_PANE
+    preview: LIME_STAINED_GLASS_PANE
+
+# 数据存储设置
+database:
+  type: SQLITE
+  file: data/storage.db
+  table-prefix: weave_
+  host: 127.0.0.1
+  port: 3306
+  database: aetherweave
+  username: root
+  password: ""
+  max-pool-size: 8
+
+auto-save-seconds: 30
+pulse-tick-budget-micros: 1500
+
+# 经验防刷衰减设置（单区块 3 分钟软上限 & 原地连续操作软衰减）
+anti-exploit:
+  chunk-soft-cap-xp: 1200.0
+  chunk-min-multiplier: 0.40
+  stationary-threshold: 40
+  stationary-multiplier: 0.50
+
+# 玩法规则与分组设置
+runtime:
+  combat-timeout-ms: 10000
+  double-sneak-window-ms: 350
+  default-element: physical
+  entity-tag-prefix: "aw_tag:"
+  max-entity-tag-stacks: 10
+  pulse-period-ticks: 20
+  adv-sync-debounce-ticks: 80
+  history-rewind-max-entries: 16
+  history-rewind-min-ago-ms: 500
+  max-private-highlights-per-viewer: 64
+  move-min-blocks: 0.08
+  move-min-interval-ms: 100
+  action-cache-size: 512
+  dynamic-value-cache-size: 256
+  augment-discount-tag: "synergy.augment_discount"
+  bonus-socket-tag: "synergy.bonus_socket"
+  bind-slots: ["1", "2", "3", "4", "5", "6"]
+  stats:
+    crit-chance: crit_chance
+    crit-damage: crit_damage
+    default-crit-chance: 0.05
+    default-crit-damage: 1.5
+    dodge-chance: dodge_chance
+    max-dodge-chance: 0.75
+    cooldown-haste: cooldown_haste
+    max-cooldown-haste: 0.80
+  limits:
+    hard-max-blocks: 64
+    hard-max-entities: 32
+    ally-damage-radius: 7.0
+    ally-damage-vertical-radius: 5.0
+    death-near-radius: 12.0
+    death-near-vertical-radius: 8.0
+    snare-scan-radius: 16.0
+    snare-scan-vertical-radius: 6.0
+    max-master-level: 1000
+    augment-penalty-discount: 0.80
+    chalk-max-volume: 4096
+    blink-max-distance: 48.0
+    raycast-max-distance: 48.0
+    locate-structure-max-radius: 48
+  excluded-share-xp-disciplines: [codex]
+  # 允许技能便携打开的原版工作台类型
+  allowed-stations: [anvil, grindstone, stonecutter, loom, cartography_table, smithing]
+  status-aliases:
+    bleed: wither
+    stun: slowness
+    freeze: slowness
+    root: slowness
+    silence: weakness
+  block-cycles:
+    copper_oxidation: [COPPER_BLOCK, EXPOSED_COPPER, WEATHERED_COPPER, OXIDIZED_COPPER]
+    cut_copper_oxidation: [CUT_COPPER, EXPOSED_CUT_COPPER, WEATHERED_CUT_COPPER, OXIDIZED_CUT_COPPER]
+  # 自定义方块分组（支持 @minecraft:<标签>、suffix:<后缀>、prefix:<前缀>、air 或方块 ID）
+  block-groups:
+    wool: ["@minecraft:wool"]
+    logs: ["@minecraft:logs"]
+    leaves: ["@minecraft:leaves"]
+    crops: ["@minecraft:crops"]
+    diggable: ["@minecraft:mineable/shovel"]
+    ores: ["suffix:_ORE", ANCIENT_DEBRIS]
+    quarry_stone: [COBBLESTONE, STONE, DEEPSLATE, GRANITE, DIORITE, ANDESITE, BASALT, BLACKSTONE, TUFF]
+    chests: [CHEST, TRAPPED_CHEST, BARREL, SPAWNER, SUSPICIOUS_SAND, SUSPICIOUS_GRAVEL]
+    nether: [NETHERRACK, BASALT, BLACKSTONE, SOUL_SAND, SOUL_SOIL, NETHER_QUARTZ_ORE, NETHER_GOLD_ORE, ANCIENT_DEBRIS]
+    replaceable: [air, SHORT_GRASS, TALL_GRASS, SNOW]
+  item-groups:
+    swords: ["@minecraft:swords"]
+    axes: ["@minecraft:axes"]
+    pickaxes: ["@minecraft:pickaxes"]
+    shovels: ["@minecraft:shovels"]
+    hoes: ["@minecraft:hoes"]

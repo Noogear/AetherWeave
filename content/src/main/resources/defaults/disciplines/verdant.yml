@@ -1,0 +1,11 @@
+id: verdant
+domain: world
+name: "<gradient:#4ade80:#22d3ee>丰饶织脉</gradient>"
+lore: "自动补种、沃土甘霖、整树伐木、刷石/采矿急速、秘宝垂钓与虚空踏云 —— 空岛与生存的丰产之脉"
+icon: GOLDEN_HOE
+order: 5
+max-level: 50
+xp-formula: "100 * (level ^ 1.42)"
+points-per-level: "1"
+bossbar-color: GREEN
+advancement-background: "minecraft:gui/advancements/backgrounds/adventure"

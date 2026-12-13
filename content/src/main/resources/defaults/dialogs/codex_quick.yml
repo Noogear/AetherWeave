@@ -1,0 +1,30 @@
+title: '<lang:ui.dialog.quick-title>'
+external-title: '<lang:ui.dialog.quick-title>'
+options:
+  columns: 2
+  after-action: close
+  quick-action:
+    mode: launcher
+    tag: quick-actions
+    launcher-label: '<lang:ui.dialog.quick-open>'
+body:
+  intro: '<lang:ui.dialog.quick-body>'
+buttons:
+  open_loom:
+    label: '<lang:ui.dialog.quick-loom>'
+    actions: ['call: weave:open-loom']
+  open_hub:
+    label: '<lang:ui.dialog.quick-open>'
+    actions: ['call: weave:open-hub']
+  open_forge:
+    label: '<lang:ui.dialog.quick-forge>'
+    actions: ['call: weave:open-forge']
+  open_loadouts:
+    label: '<lang:ui.dialog.quick-loadouts>'
+    actions: ['call: weave:open-loadouts']
+  sync_adv:
+    label: '<lang:ui.dialog.quick-sync-adv>'
+    actions: ['call: weave:sync-adv']
+exit:
+  label: '<lang:ui.common.close>'
+  actions: ['close']

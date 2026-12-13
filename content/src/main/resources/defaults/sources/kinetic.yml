@@ -1,0 +1,11 @@
+discipline: kinetic
+default:
+  anti-abuse:
+    ignore-spawner: true
+    max-xp-per-minute: 520
+    pressure: { threshold: 220, reset-after: 2m, multiplier: 0.35 }
+sources:
+  melee_combat:   { on: melee_attack, count: events, count-every: 2, xp: "7 * count_amount" }
+  bow_shot:       { on: shoot_bow,    count: events, count-every: 2, xp: "8 * count_amount" }
+  shield_parry:   { on: parry,        count: events, count-every: 1, xp: "14" }
+  kinetic_kill:   { on: kill,         count: events, count-every: 1, xp: "14" }

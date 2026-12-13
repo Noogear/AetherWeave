@@ -1,0 +1,11 @@
+discipline: chronos
+default:
+  anti-abuse:
+    ignore-spawner: true
+    max-xp-per-minute: 480
+    pressure: { threshold: 200, reset-after: 2m, multiplier: 0.35 }
+sources:
+  spell_rhythm: { on: skill_cast, count: events, count-every: 2, xp: "11 * count_amount" }
+  evade_dodge:  { on: dodge,      count: events, count-every: 1, xp: "15" }
+  sprint_jump:  { on: jump,       count: events, count-every: 8, xp: "6 * count_amount" }
+  fall_survive: { on: fall_land,  count: events, count-every: 2, xp: "7 * count_amount" }

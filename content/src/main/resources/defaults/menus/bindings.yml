@@ -1,0 +1,44 @@
+# 主动技能槽位绑定面板
+title: '<lang:ui.bindings.title>'
+options:
+  min-click-delay: 100
+layout:
+  - '#########'
+  - '#.......#'
+  - 'R#######C'
+icons:
+  '#':
+    display:
+      material: CYAN_STAINED_GLASS_PANE
+      name: ' '
+      hide-tooltip: true
+  '.':
+    source: 'weave:bindings'
+    empty-icon: 'X'
+    display:
+      material: PAPER
+      name: '<lang:ui.bindings.entry-name>'
+      lore:
+        - '<lang:ui.bindings.entry-lore>'
+    actions:
+      left:
+        - 'call: weave:binding-click LEFT'
+      right:
+        - 'call: weave:binding-click RIGHT'
+  'X':
+    display:
+      material: AIR
+  'R':
+    display:
+      material: ARROW
+      name: '<lang:ui.common.back>'
+    actions:
+      all:
+        - 'call: weave:open-hub'
+  'C':
+    display:
+      material: BARRIER
+      name: '<lang:ui.common.close>'
+    actions:
+      all:
+        - 'close'

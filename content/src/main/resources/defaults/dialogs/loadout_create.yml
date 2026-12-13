@@ -1,0 +1,22 @@
+# 新建配装预设表单
+title: '<lang:ui.dialog.loadout-create-title>'
+options:
+  columns: 1
+  after-action: close
+body:
+  intro: '<lang:ui.dialog.loadout-create-body>'
+inputs:
+  name:
+    type: text
+    label: '<lang:ui.dialog.loadout-create-label>'
+    initial: '<lang:ui.dialog.loadout-create-default>'
+    trim: true
+    required: true
+    max-length: 24
+buttons:
+  save:
+    label: '<lang:ui.dialog.save-button>'
+    actions: ['call: weave:loadout-save']
+exit:
+  label: '<lang:ui.common.back>'
+  actions: ['call: weave:open-loadouts']

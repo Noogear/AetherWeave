@@ -1,0 +1,51 @@
+pools:
+  mining_bonus:
+    rolls: 1
+    bonus-chance-per-level: 0.03
+    entries:
+      - { item: COAL, min: 1, max: 3, weight: 40, chance: 0.9 }
+      - { item: IRON_NUGGET, min: 2, max: 5, weight: 30, chance: 0.8 }
+      - { item: AMETHYST_SHARD, min: 1, max: 2, weight: 20, chance: 0.6 }
+      - { item: EMERALD, min: 1, max: 1, weight: 8, chance: 0.4 }
+      - { item: DIAMOND, min: 1, max: 1, weight: 2, chance: 0.25 }
+  foraging_bonus:
+    rolls: 1
+    bonus-chance-per-level: 0.03
+    entries:
+      - { item: STICK, min: 2, max: 4, weight: 45, chance: 0.9 }
+      - { item: APPLE, min: 1, max: 2, weight: 35, chance: 0.75 }
+      - { item: HONEYCOMB, min: 1, max: 1, weight: 15, chance: 0.45 }
+      - { item: GOLDEN_APPLE, min: 1, max: 1, weight: 5, chance: 0.2 }
+  farming_bonus:
+    rolls: 1
+    bonus-chance-per-level: 0.04
+    entries:
+      - { item: BONE_MEAL, min: 1, max: 3, weight: 45, chance: 0.85 }
+      - { item: GOLDEN_CARROT, min: 1, max: 1, weight: 25, chance: 0.5 }
+      - { item: EMERALD, min: 1, max: 1, weight: 10, chance: 0.3 }
+  fishing_bonus:
+    rolls: 1
+    bonus-chance-per-level: 0.04
+    entries:
+      - { item: PRISMARINE_SHARD, min: 1, max: 2, weight: 35, chance: 0.8 }
+      - { item: PRISMARINE_CRYSTALS, min: 1, max: 2, weight: 30, chance: 0.7 }
+      - { item: NAUTILUS_SHELL, min: 1, max: 1, weight: 20, chance: 0.4 }
+      - { item: EXPERIENCE_BOTTLE, min: 1, max: 3, weight: 12, chance: 0.6 }
+      - { item: HEART_OF_THE_SEA, min: 1, max: 1, weight: 3, chance: 0.15 }
+  hunter_bonus:
+    rolls: 1
+    bonus-chance-per-level: 0.04
+    entries:
+      - { item: LEATHER, min: 1, max: 3, weight: 40, chance: 0.85 }
+      - { item: FEATHER, min: 2, max: 4, weight: 30, chance: 0.8 }
+      - { item: BONE, min: 1, max: 3, weight: 20, chance: 0.7 }
+      - { item: RABBIT_FOOT, min: 1, max: 1, weight: 7, chance: 0.3 }
+      - { item: EMERALD, min: 1, max: 2, weight: 3, chance: 0.25 }
+  pickpocket_bonus:
+    rolls: 1
+    bonus-chance-per-level: 0.02
+    entries:
+      - { item: EMERALD, min: 1, max: 1, weight: 25, chance: 1.0 }
+      - { item: GOLD_NUGGET, min: 1, max: 1, weight: 25, chance: 1.0 }
+      - { item: IRON_NUGGET, min: 1, max: 1, weight: 25, chance: 1.0 }
+      - { item: EXPERIENCE_BOTTLE, min: 1, max: 1, weight: 25, chance: 1.0 }

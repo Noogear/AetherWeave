@@ -1,0 +1,15 @@
+name: "<#38bdf8>{skill}</#38bdf8>"
+icon: BLAZE_POWDER
+lore: "向周围敌人释放能量脉冲，造成 <#f87171>{dmg}</#f87171> 点魔法伤害。"
+max-level: 5
+sockets: 1
+tags: [skill.active]
+vars:
+  dmg: { value: "6 + level * 2.5", unit: "点" }
+  cd: "max(3s, 8s - level * 0.8s)"
+on-shift-right-click:
+  cd: cd
+  cost: { mana: 15, refund-on-miss: true }
+  target: enemies in 5
+  do:
+    - damage: { amount: dmg, element: magic }

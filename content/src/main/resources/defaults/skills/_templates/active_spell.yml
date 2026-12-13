@@ -1,0 +1,4 @@
+abstract: true
+tags: [skill.active, skill.magic]
+capacity-cost: 1
+advancement: { frame: GOAL }

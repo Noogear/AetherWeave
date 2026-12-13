@@ -1,0 +1,78 @@
+name: AetherWeave
+version: '${version}'
+main: com.aether.weave.plugin.AetherWeavePlugin
+bootstrapper: com.aether.weave.plugin.AetherWeaveBootstrap
+description: Modular, data-driven 7-strand skill engine with dual-track packet advancements, SparrowUI menus, and Paper 26.3 Dialogs.
+api-version: '26.3'
+folia-supported: true
+load: POSTWORLD
+
+dependencies:
+  bootstrap:
+    AetherLib:
+      load: BEFORE
+      required: true
+      join-classpath: true
+  server:
+    AetherLib:
+      load: BEFORE
+      required: true
+      join-classpath: true
+    AetherQuests:
+      load: BEFORE
+      required: false
+      join-classpath: false
+    packetevents:
+      load: BEFORE
+      required: false
+      join-classpath: true
+    PlaceholderAPI:
+      load: BEFORE
+      required: false
+      join-classpath: true
+    CraftEngine:
+      load: BEFORE
+      required: false
+      join-classpath: true
+    ItemsAdder:
+      load: BEFORE
+      required: false
+      join-classpath: true
+    Nexo:
+      load: BEFORE
+      required: false
+      join-classpath: true
+    Oraxen:
+      load: BEFORE
+      required: false
+      join-classpath: true
+    AetherEconomy:
+      load: BEFORE
+      required: false
+      join-classpath: false
+
+permissions:
+  aetherweave.use:
+    description: Open AetherWeave codex menus, dialogs, and track skills.
+    default: true
+  aetherweave.reload:
+    description: Reload AetherWeave configurations and compiled skill snapshots.
+    default: op
+  aetherweave.temp:
+    description: Grant or revoke temporary skills on players.
+    default: op
+  aetherweave.schema:
+    description: Export dynamic JSON Schema files for YAML authoring.
+    default: op
+  aetherweave.new:
+    description: Scaffold new skill YAML templates from disk.
+    default: op
+  aetherweave.admin:
+    description: Full administrative access to AetherWeave.
+    default: op
+    children:
+      aetherweave.use: true
+      aetherweave.reload: true
+      aetherweave.temp: true
+      aetherweave.schema: true
+      aetherweave.new: true

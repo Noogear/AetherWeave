@@ -1,0 +1,23 @@
+# 自定义属性与伤害类型设置
+stats:
+  elemental_power: { name: "元素强度", symbol: "✦", color: "<aqua>", base: 0, min: 0, traits: { magic_damage: 1.0 } }
+  crit_chance:     { name: "暴击率",   symbol: "⚔", color: "<gold>", base: 0.05, min: 0.0, max: 1.0 }
+  crit_damage:     { name: "暴击伤害", symbol: "💥", color: "<red>", base: 1.5, min: 1.0 }
+  cooldown_haste:  { name: "冷却急速", symbol: "⌛", color: "<light_purple>", base: 0, min: 0, max: 0.6 }
+  lifesteal:       { name: "生命汲取", symbol: "🩸", color: "<dark_red>", base: 0, min: 0, max: 0.5 }
+  armor_pen:       { name: "护甲穿透", symbol: "🗡", color: "<gray>", base: 0, min: 0, max: 0.8 }
+  dodge_chance:    { name: "闪避率",   symbol: "༄", color: "<yellow>", base: 0, min: 0, max: 0.45 }
+  status_resist:   { name: "异常抗性", symbol: "🛡", color: "<green>", base: 0, min: 0, max: 0.75 }
+  vitality:        { name: "生命活力", symbol: "❤", color: "<green>", base: 0, min: 0, vanilla-attribute: max_health, operation: ADD_NUMBER }
+  luck:            { name: "秘宝幸运", symbol: "☘", color: "<green>", base: 0, min: 0, vanilla-attribute: luck, operation: ADD_NUMBER }
+  mining_speed:    { name: "采掘急速", symbol: "⛏", color: "<aqua>", base: 0, min: 0, vanilla-attribute: block_break_speed, operation: ADD_NUMBER }
+
+damage-types:
+  physical:  { name: "物理", color: "<white>",        bypass-armor: false }
+  magic:     { name: "魔法", color: "<light_purple>", bypass-armor: false }
+  fire:      { name: "烈焰", color: "<gold>",         bypass-armor: false }
+  frost:     { name: "霜寒", color: "<aqua>",         bypass-armor: false }
+  lightning: { name: "雷霆", color: "<yellow>",       bypass-armor: false }
+  poison:    { name: "剧毒", color: "<green>",        bypass-armor: true  }
+  void:      { name: "虚空", color: "<dark_purple>",  bypass-armor: true  }
+  true:      { name: "真实", color: "<red>",          bypass-armor: true  }

@@ -1,0 +1,13 @@
+# 洗点重置确认框
+type: confirmation
+title: '<lang:ui.dialog.confirm-respec-title>'
+options:
+  after-action: close
+body:
+  intro: '<lang:ui.dialog.confirm-respec-body>'
+yes:
+  label: '<lang:ui.dialog.confirm-yes>'
+  actions: ['call: weave:confirm-respec yes']
+no:
+  label: '<lang:ui.dialog.confirm-no>'
+  actions: ['call: weave:confirm-respec no']

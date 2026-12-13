@@ -1,0 +1,20 @@
+# 自定义资源池定义（自由新增，如 mana / stamina / rage / soul）
+resources:
+  mana:
+    name: "魔力"
+    symbol: "✦"
+    color: "<aqua>"
+    max: "100 + master_level * 5"
+    regen: "4 + master_level * 0.2"
+    regen-interval: 1s
+    start-full: true
+    persistent: false
+  stamina:
+    name: "体力"
+    symbol: "⚡"
+    color: "<yellow>"
+    max: "100 + master_level * 2"
+    regen: "8"
+    regen-interval: 1s
+    start-full: true
+    persistent: false

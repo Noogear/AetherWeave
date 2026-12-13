@@ -1,0 +1,20 @@
+# Gradle / build output
+.gradle/
+.gradle-local/
+**/build/
+out/
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+
+# OS / logs
+.DS_Store
+Thumbs.db
+*.log
+
+# Third-party reference clones (local only, never committed)
+example/

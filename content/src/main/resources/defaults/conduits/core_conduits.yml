@@ -1,0 +1,61 @@
+# 5 枚有向织法连携桥（摆放在两技能之间并指定箭头方向，上游触发时自动连携释放下游技能）
+conduits:
+  hit_relay:
+    name: "<aqua>命中连携桥</aqua>"
+    icon: REPEATER
+    rarity: RARE
+    trigger: on-hit
+    load-cost: 2
+    power-scale: 0.65
+    cooldown: 2.5
+    chance: 0.70
+    lore: "上游技能命中目标时，有 70%（满阶 100%）概率自动触发箭头指向的下游技能"
+    unlock: { master-level: 5 }
+
+  crit_relay:
+    name: "<gold>暴击连携桥</gold>"
+    icon: COMPARATOR
+    rarity: EPIC
+    trigger: on-crit
+    load-cost: 2
+    power-scale: 0.80
+    cooldown: 2.0
+    chance: 0.85
+    lore: "上游暴击时自动连携释放下游技能，适合暴击剑气/雷弧构筑"
+    unlock: { discipline: kinetic, level: 8 }
+
+  kill_relay:
+    name: "<red>斩杀连携桥</red>"
+    icon: REDSTONE_TORCH
+    rarity: RARE
+    trigger: on-kill
+    load-cost: 2
+    power-scale: 0.85
+    cooldown: 1.5
+    chance: 1.0
+    lore: "上游技能或攻击完成击杀时，100% 自动连携释放下游技能（尸爆/血珠清场神桥）"
+    unlock: { discipline: sanguine, level: 8 }
+
+  harvest_relay:
+    name: "<green>丰收连携桥</green>"
+    icon: HOPPER
+    rarity: UNCOMMON
+    trigger: on-harvest
+    load-cost: 1
+    power-scale: 0.75
+    cooldown: 3.0
+    chance: 0.60
+    lore: "上游收割或采集触发时，自动连携下游辅助技能（如自动触发沃土甘霖）"
+    unlock: { discipline: verdant, level: 6 }
+
+  cast_relay:
+    name: "<gradient:#c084fc:#fbbf24>施法双联大师桥</gradient>"
+    icon: END_ROD
+    rarity: MASTERWORK
+    trigger: on-cast
+    load-cost: 3
+    power-scale: 0.75
+    cooldown: 3.5
+    chance: 1.0
+    lore: "施放上游主动技能时 100% 同步串联下游主动技能（例如：霜寒箭 ➔ 余烬火环一键霜火连爆！）"
+    unlock: manual

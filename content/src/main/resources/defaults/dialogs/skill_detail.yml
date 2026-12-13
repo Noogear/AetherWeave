@@ -1,0 +1,31 @@
+title: '<lang:ui.dialog.detail-title>'
+options:
+  columns: 2
+  after-action: close
+body:
+  item: { type: item, item-ref: '{item}' }
+  description: '<lang:ui.dialog.detail-body>'
+buttons:
+  upgrade:
+    condition: '{can_upgrade} == true'
+    label: '<lang:ui.dialog.detail-upgrade>'
+    actions: ['call: weave:detail-action upgrade']
+  toggle_equip:
+    condition: '{is_learned} == true'
+    label: '<lang:ui.dialog.detail-toggle-equip>'
+    actions: ['call: weave:detail-action toggle-equip']
+  prefs:
+    condition: '{has_prefs} == true'
+    label: '<lang:ui.dialog.detail-prefs>'
+    actions: ['call: weave:detail-action prefs']
+  sockets:
+    condition: '{has_sockets} == true'
+    label: '<lang:ui.dialog.detail-sockets>'
+    actions: ['call: weave:detail-action sockets']
+  respec:
+    condition: '{is_learned} == true'
+    label: '<lang:ui.dialog.detail-respec>'
+    actions: ['call: weave:detail-action respec']
+exit:
+  label: '<lang:ui.dialog.detail-back>'
+  actions: ['call: weave:detail-action back']

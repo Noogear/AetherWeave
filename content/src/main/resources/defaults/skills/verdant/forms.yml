@@ -1,0 +1,140 @@
+# 丰饶织脉 — 7 项空岛与生存全能耕作/伐木/采掘/垂钓/踏云技能
+skills:
+  auto_replant:
+    name: "<green>自动补种直收</green>"
+    icon: WHEAT_SEEDS
+    lore: "收获成熟作物后自动重新播种、掉落直入背包，并有 <green>{chance}</green> 概率额外获得丰收秘宝"
+    max-level: 5
+    capacity-cost: 1
+    tags: [skill.reactive, skill.utility, skill.verdant]
+    vars:
+      chance: "8% * level"
+    on-harvest:
+      do:
+        - replant: true
+        - drop-to-inventory: true
+        - if:
+            when: ["chance(chance)"]
+            do: [{ roll-loot: "gathering:farming_bonus" }]
+
+  rain_blessing:
+    name: "<aqua>沃土甘霖</aqua>"
+    icon: WATER_BUCKET
+    lore: "施法催熟周围 <white>{rad}</white> 格作物并展开 5 秒甘霖治疗领域，每秒回复友军 <green>{heal}</green> 生命"
+    parents: [auto_replant]
+    max-level: 5
+    capacity-cost: 1
+    sockets: 2
+    tags: [skill.active, skill.utility, skill.verdant, delivery.zone, area.aoe]
+    vars:
+      rad: { value: "3 + level", unit: "格" }
+      heal: { value: "1.5 + level * 0.7", unit: "点" }
+    on-slot-cast:
+      cd: "max(8s, 15s - level * 1.2s)"
+      cost: { mana: 20 }
+      delivery: { type: zone, radius: 5, duration: 5s, period: 1s, team: ally, particle: HAPPY_VILLAGER }
+      do:
+        - heal: heal
+        - bonemeal: { radius: rad, stages: 1 }
+      vfx: [{ ref: nature_bloom }]
+
+  timber_feller:
+    name: "<#22c55e>狂风斩木</#22c55e>"
+    icon: IRON_AXE
+    lore: "手持斧头潜行砍伐原木时自动连锁伐倒整棵树（最多 <yellow>{maxb}</yellow> 格）并直接收入背包"
+    parents: [auto_replant]
+    max-level: 4
+    capacity-cost: 1
+    tags: [skill.reactive, skill.utility, skill.verdant]
+    vars:
+      maxb: { value: "12 + level * 10", unit: "格" }
+    on-block-break:
+      when: [sneaking, "holding:#axes", "block:#logs"]
+      anti-abuse: { ignore-placed: true }
+      cd: 500ms
+      target: { type: vein, max-blocks: maxb, match: same }
+      do:
+        - break-blocks: { drop-to-inventory: true }
+
+  quarry_surge:
+    name: "<aqua>矿石与刷石急速</aqua>"
+    icon: DIAMOND_PICKAXE
+    lore: "常驻提升采掘急速 <aqua>+{spd}</aqua>；潜行挖矿自动连锁采集并熔炼直收，挖圆石/石材时有概率触发秘宝掉落"
+    parents: [auto_replant]
+    max-level: 5
+    capacity-cost: 1
+    tags: [skill.passive, skill.reactive, skill.utility, skill.verdant]
+    vars:
+      spd: "10% * level"
+      maxb: { value: "6 + level * 4", unit: "格" }
+    on-passive:
+      do: [{ stat: { id: mining_speed, add: spd } }]
+    on-block-break#ores:
+      when: [sneaking, "holding:#pickaxes", "block:#ores"]
+      anti-abuse: { ignore-placed: true }
+      cd: 400ms
+      target: { type: vein, max-blocks: maxb, match: same }
+      do:
+        - auto-smelt: true
+        - break-blocks: { drop-to-inventory: true }
+    on-block-break#cobble:
+      when: ["holding:#pickaxes", "block:#quarry_stone", "chance(3% + level * 1.5%)"]
+      cd: 1.5s
+      do:
+        - roll-loot: "gathering:mining_bonus"
+
+  treasure_catch:
+    name: "<gold>秘宝垂钓</gold>"
+    icon: FISHING_ROD
+    lore: "钓鱼上钩时自动有 <gold>{chance}</gold> 概率额外抽取海之秘宝池，并回复魔力与经验"
+    parents: [rain_blessing]
+    max-level: 5
+    capacity-cost: 1
+    tags: [skill.reactive, skill.utility, skill.verdant]
+    vars:
+      chance: "15% + level * 10%"
+    on-fish:
+      do:
+        - give-exp: "3 + level * 2"
+        - if:
+            when: ["chance(chance)"]
+            do: [{ roll-loot: "gathering:fishing_bonus" }]
+      vfx: [{ ref: tidal_splash }]
+
+  surge_grapple:
+    name: "<#38bdf8>怒涛钩索</#38bdf8>"
+    icon: LEAD
+    lore: "向准星瞄准的岛屿边缘或崖壁发射以太钩索高速牵引自身，落地附带 3 秒摔落免疫"
+    parents: [timber_feller]
+    max-level: 4
+    capacity-cost: 1
+    sockets: 1
+    tags: [skill.active, skill.movement, skill.verdant]
+    vars:
+      dist: { value: "16 + level * 5", unit: "格" }
+      spd: { value: "1.2 + level * 0.15", unit: "倍" }
+    on-slot-cast:
+      cd: "max(3s, 6s - level * 0.6s)"
+      cost: { stamina: 12, refund-on-miss: true }
+      module: weave:grapple_hook
+      config: { range: dist, speed: spd }
+
+  void_cloud:
+    name: "<gradient:#bae6fd:#4ade80>虚空踏云</gradient>"
+    icon: WHITE_WOOL
+    glow: true
+    lore: "在脚下瞬间凝结持续 <white>{sec}</white> 秒的 3×3 临时云台，彻底清零坠落伤害并缓冲下坠 —— 空岛失足救星"
+    parents: [quarry_surge, surge_grapple]
+    max-level: 4
+    capacity-cost: 2
+    sockets: 1
+    advancement: { frame: CHALLENGE }
+    tags: [skill.active, skill.defense, skill.utility, skill.verdant]
+    vars:
+      sec: { value: "5 + level * 1.5", unit: "秒" }
+      dur: "100 + level * 30"
+    on-slot-cast:
+      cd: "max(5s, 10s - level * 1s)"
+      cost: { mana: 15 }
+      module: weave:void_cloud
+      config: { radius: 1, duration: dur, material: WHITE_STAINED_GLASS }

@@ -1,0 +1,38 @@
+cues:
+  crimson_ring:
+    - particle: { shape: ring, type: CRIT, radius: 3.5, points: 24 }
+    - sound:
+        - { value: "ENTITY_PLAYER_ATTACK_SWEEP", volume: 0.9, pitch: 0.8 }
+        - { value: "ENTITY_IRON_GOLEM_HURT", volume: 0.5, pitch: 1.3 }
+  frost_nova_cue:
+    - particle: { shape: ring, type: SNOWFLAKE, radius: 4.5, points: 28 }
+    - sound: { value: "BLOCK_GLASS_BREAK", volume: 0.8, pitch: 1.2 }
+  elevator_portal_up:
+    - particle: { shape: ring, type: PORTAL, radius: 0.9, points: 18 }
+    - sound: { value: "ENTITY_ENDERMAN_TELEPORT", volume: 0.6, pitch: 1.35 }
+  elevator_portal_down:
+    - particle: { shape: ring, type: PORTAL, radius: 0.9, points: 18 }
+    - sound: { value: "ENTITY_ENDERMAN_TELEPORT", volume: 0.6, pitch: 0.85 }
+  shadow_smoke:
+    - particle: { shape: sphere, type: LARGE_SMOKE, radius: 1.4, points: 18 }
+    - sound: { value: "ENTITY_ILLUSIONER_MIRROR_MOVE", volume: 0.8, pitch: 0.9 }
+  holy_shield:
+    - particle: { shape: ring, type: END_ROD, radius: 2.0, points: 20 }
+    - sound: { value: "ITEM_SHIELD_BLOCK", volume: 0.9, pitch: 1.25 }
+  chrono_pulse:
+    - particle: { shape: helix, type: ENCHANT, radius: 1.6, points: 22 }
+    - sound: { value: "BLOCK_AMETHYST_BLOCK_CHIME", volume: 0.9, pitch: 1.1 }
+  rift_flash:
+    - particle: { shape: ring, type: REVERSE_PORTAL, radius: 1.4, points: 20 }
+    - sound: { value: "ENTITY_ENDERMAN_TELEPORT", volume: 0.8, pitch: 1.2 }
+  nature_bloom:
+    - particle: { shape: ring, type: HAPPY_VILLAGER, radius: 3.0, points: 18 }
+    - sound: { value: "ITEM_BONE_MEAL_USE", volume: 0.8, pitch: 1.0 }
+  tidal_splash:
+    - particle: { shape: ring, type: SPLASH, radius: 2.5, points: 20 }
+    - sound: { value: "ENTITY_PLAYER_SPLASH", volume: 0.8, pitch: 1.1 }
+  earth_smash:
+    - particle: { shape: ring, type: BLOCK, material: ground-below, radius: 3.5, points: 24 }
+    - sound:
+        - { value: "ENTITY_GENERIC_EXPLODE", volume: 0.6, pitch: 0.8 }
+        - { value: "BLOCK_DEEPSLATE_BREAK", volume: 0.9, pitch: 0.7 }

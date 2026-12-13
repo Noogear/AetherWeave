@@ -1,0 +1,11 @@
+id: chronos
+domain: combat
+name: "<gradient:#eab308:#c084fc>时空织脉</gradient>"
+lore: "裂隙闪现、时间回溯、双端门、虚空换位与凝滞领域 —— 掌控空间与节奏的奇术之脉"
+icon: RECOVERY_COMPASS
+order: 3
+max-level: 50
+xp-formula: "110 * (level ^ 1.45)"
+points-per-level: "1"
+bossbar-color: PURPLE
+advancement-background: "minecraft:gui/advancements/backgrounds/end"

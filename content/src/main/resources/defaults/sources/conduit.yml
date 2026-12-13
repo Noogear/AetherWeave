@@ -1,0 +1,10 @@
+discipline: conduit
+default:
+  anti-abuse:
+    ignore-spawner: true
+    max-xp-per-minute: 520
+    pressure: { threshold: 220, reset-after: 2m, multiplier: 0.35 }
+sources:
+  cast_spell:   { on: skill_cast, count: events, count-every: 1, xp: "10" }
+  crit_surge:   { on: crit,       count: events, count-every: 2, xp: "9 * count_amount" }
+  conduit_kill: { on: kill,       count: events, count-every: 2, xp: "14 * count_amount" }

@@ -1,0 +1,11 @@
+id: architect
+domain: world
+name: "<gradient:#f472b6:#fbbf24>匠构织脉</gradient>"
+lore: "以太电梯、潜行自动搭桥、粉笔选区填充、长臂建造、以太换面与悬浮施工 —— 岛屿建筑大师之脉"
+icon: SCAFFOLDING
+order: 6
+max-level: 50
+xp-formula: "100 * (level ^ 1.42)"
+points-per-level: "1"
+bossbar-color: YELLOW
+advancement-background: "minecraft:gui/advancements/backgrounds/stone"

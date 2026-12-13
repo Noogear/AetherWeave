@@ -1,0 +1,109 @@
+# 以太法典总览菜单布局（可自由调整槽位与装饰图标）
+title: '<lang:ui.hub.title>'
+options:
+  min-click-delay: 80
+layout:
+  - '.........'
+  - '.........'
+  - '.........'
+  - '#########'
+  - 'W#L#P#B#F'
+  - '<###A###>'
+icons:
+  '#':
+    display:
+      material: BLACK_STAINED_GLASS_PANE
+      name: ' '
+      hide-tooltip: true
+  '.':
+    source: 'weave:disciplines'
+    empty-icon: 'X'
+    display:
+      name: '<lang:ui.hub.entry-name>'
+      lore:
+        - '<lang:ui.hub.entry-lore>'
+    actions:
+      all:
+        - 'call: weave:open-tree'
+  'X':
+    display:
+      material: AIR
+  'P':
+    display:
+      material: NETHER_STAR
+      glow: true
+      name: '<lang:ui.hub.profile-name>'
+      lore:
+        - '<lang:ui.hub.profile-lore>'
+  'W':
+    display:
+      material: LOOM
+      glow: true
+      name: '<lang:ui.hub.loom-name>'
+      lore:
+        - '<lang:ui.hub.loom-lore>'
+    actions:
+      all:
+        - 'call: weave:open-loom'
+  'F':
+    display:
+      material: ANVIL
+      name: '<lang:ui.hub.forge-name>'
+      lore:
+        - '<lang:ui.hub.forge-lore>'
+    actions:
+      all:
+        - 'call: weave:open-forge'
+  'L':
+    display:
+      material: CHEST_MINECART
+      name: '<lang:ui.hub.loadouts-name>'
+      lore:
+        - '<lang:ui.hub.loadouts-lore>'
+    actions:
+      all:
+        - 'call: weave:open-loadouts'
+  'B':
+    display:
+      material: BLAZE_ROD
+      name: '<lang:ui.hub.bindings-name>'
+      lore:
+        - '<lang:ui.hub.bindings-lore>'
+    actions:
+      all:
+        - 'call: weave:open-bindings'
+  'A':
+    display:
+      material: KNOWLEDGE_BOOK
+      name: '<lang:ui.hub.adv-name>'
+      lore:
+        - '<lang:ui.hub.adv-lore>'
+    actions:
+      all:
+        - 'call: weave:sync-advancements'
+  '<':
+    icons:
+      - condition: '{page.has_prev} == false'
+        display:
+          material: BLACK_STAINED_GLASS_PANE
+          name: ' '
+          hide-tooltip: true
+    display:
+      material: ARROW
+      name: '<lang:ui.common.prev>'
+    actions:
+      all:
+        - 'page: prev'
+  '>':
+    icons:
+      - condition: '{page.has_next} == false'
+        display:
+          material: BLACK_STAINED_GLASS_PANE
+          name: ' '
+          hide-tooltip: true
+    display:
+      material: ARROW
+      name: '<lang:ui.common.next>'
+    actions:
+      all:
+        - 'page: next'

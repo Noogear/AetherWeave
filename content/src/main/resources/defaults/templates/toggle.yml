@@ -1,0 +1,15 @@
+name: "<#fbbf24>{skill}</#fbbf24>"
+icon: BEACON
+lore: "持续激活光环，每秒消耗 <#38bdf8>{drain}</#38bdf8> 点魔力。"
+tags: [skill.toggle]
+vars:
+  drain: "3"
+on-toggle:
+  gesture: shift-swap-hand
+  interval: 1s
+  on-start:
+    do: []
+  on-tick:
+    cost: { mana: drain, on-fail: stop-toggle }
+  on-stop:
+    do: []

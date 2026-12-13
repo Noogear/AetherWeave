@@ -1,0 +1,351 @@
+# 24 枚核心空间织机符文（涵盖全部 6 种导通拓扑与多渠道获取，可右键叠加升阶至 Lv.5）
+augments:
+  # ---- 1. 投射与目标改写 (6) ----
+  chain_conduit:
+    name: "<aqua>连锁传导符文</aqua>"
+    icon: COPPER_INGOT
+    rarity: RARE
+    topology: LINE_2
+    load-cost: 1
+    rank-scale: 0.15
+    lore: "额外弹射 <yellow>+2</yellow> 个附近目标，消耗 <red>+25%</red>"
+    unlock: { discipline: conduit, level: 8 }
+    compatible-tags: [skill.active]
+    unique-group: chain
+    chain-entities: 2
+    cost-multiplier: 1.25
+
+  multi_split:
+    name: "<gold>多重分裂符文</gold>"
+    icon: PRISMARINE_CRYSTALS
+    rarity: RARE
+    topology: DIAGONAL
+    load-cost: 1
+    rank-scale: 0.15
+    lore: "弹道数量 <yellow>+2</yellow>，伤害 <red>-20%</red>，消耗 <red>+20%</red>"
+    unlock: { discipline: kinetic, level: 8 }
+    compatible-tags: [delivery.projectile]
+    unique-group: split
+    split-projectile: 2
+    damage-multiplier: 0.80
+    cost-multiplier: 1.20
+
+  pierce_amp:
+    name: "<white>穿透增幅符文</white>"
+    icon: ARROW
+    rarity: UNCOMMON
+    topology: ROW
+    load-cost: 1
+    rank-scale: 0.15
+    lore: "弹道穿透 <yellow>+2</yellow>，消耗 <red>+12%</red>"
+    unlock: { discipline: kinetic, level: 4 }
+    compatible-tags: [delivery.projectile]
+    unique-group: pierce
+    pierce: 2
+    cost-multiplier: 1.12
+
+  area_expand:
+    name: "<yellow>范围扩张符文</yellow>"
+    icon: SLIME_BLOCK
+    rarity: UNCOMMON
+    topology: CROSS
+    load-cost: 1
+    rank-scale: 0.15
+    lore: "作用半径 <green>+35%</green>，消耗 <red>+18%</red>"
+    unlock: { master-level: 4 }
+    compatible-tags: [skill.active]
+    unique-group: area_shape
+    expand-aoe: true
+    radius-multiplier: 1.35
+    cost-multiplier: 1.18
+
+  focused_core:
+    name: "<red>聚能收缩符文</red>"
+    icon: MAGMA_BLOCK
+    rarity: RARE
+    topology: COLUMN
+    load-cost: 1
+    rank-scale: 0.15
+    lore: "作用半径 <yellow>-25%</yellow>，伤害 <green>+35%</green>"
+    unlock: { master-level: 6 }
+    compatible-tags: [skill.active]
+    unique-group: area_shape
+    radius-multiplier: 0.75
+    damage-multiplier: 1.35
+
+  homing_guide:
+    name: "<light_purple>追踪引导符文</light_purple>"
+    icon: COMPASS
+    rarity: RARE
+    topology: DIAGONAL
+    load-cost: 1
+    rank-scale: 0.15
+    lore: "弹道获得自动追踪制导，冷却 <red>+12%</red>"
+    unlock: { discipline: conduit, level: 6 }
+    compatible-tags: [delivery.projectile]
+    unique-group: homing
+    homing: true
+    cooldown-multiplier: 1.12
+
+  # ---- 2. 数值与节奏 (6) ----
+  power_surge:
+    name: "<red>强效增幅符文</red>"
+    icon: BLAZE_POWDER
+    rarity: COMMON
+    topology: CROSS
+    load-cost: 1
+    rank-scale: 0.15
+    lore: "技能伤害 <green>+25%</green>，消耗 <red>+20%</red>"
+    unlock: default
+    compatible-tags: [skill.active]
+    unique-group: power_scale
+    damage-multiplier: 1.25
+    cost-multiplier: 1.20
+
+  quicken_weave:
+    name: "<aqua>极速织法符文</aqua>"
+    icon: SUGAR
+    rarity: COMMON
+    topology: CROSS
+    load-cost: 1
+    rank-scale: 0.15
+    lore: "技能冷却 <green>-20%</green>"
+    unlock: default
+    compatible-tags: [skill.active]
+    unique-group: cd_mod
+    cooldown-multiplier: 0.80
+
+  mana_thrift:
+    name: "<blue>节能编织符文</blue>"
+    icon: LAPIS_LAZULI
+    rarity: COMMON
+    topology: CROSS
+    load-cost: 1
+    rank-scale: 0.15
+    lore: "资源消耗 <green>-25%</green>"
+    unlock: default
+    compatible-tags: [skill.active]
+    unique-group: cost_mod
+    cost-multiplier: 0.75
+
+  extra_charge:
+    name: "<gold>额外充能符文</gold>"
+    icon: NETHER_STAR
+    rarity: EPIC
+    topology: DIAGONAL
+    load-cost: 2
+    rank-scale: 0.15
+    lore: "最大充能 <green>+1</green>，单层冷却 <red>+12%</red>"
+    unlock: { discipline: chronos, level: 8 }
+    compatible-tags: [skill.active]
+    unique-group: charges
+    charge-bonus: 1
+    cooldown-multiplier: 1.12
+
+  lingering_seal:
+    name: "<green>延绵之印符文</green>"
+    icon: CLOCK
+    rarity: UNCOMMON
+    topology: COLUMN
+    load-cost: 1
+    rank-scale: 0.15
+    lore: "法阵与持续时间 <green>+40%</green>，消耗 <red>+15%</red>"
+    unlock: { discipline: chronos, level: 4 }
+    compatible-tags: [skill.active]
+    duration-multiplier: 1.40
+    cost-multiplier: 1.15
+
+  echo_recast:
+    name: "<dark_purple>回响连发符文</dark_purple>"
+    icon: ECHO_SHARD
+    rarity: EPIC
+    topology: RADIAL
+    load-cost: 2
+    rank-scale: 0.15
+    lore: "延迟 <white>6t</white> 自动再释放 <yellow>45%</yellow> 威力，消耗 <red>+40%</red>"
+    unlock: { discipline: chronos, level: 12 }
+    compatible-tags: [skill.active]
+    unique-group: echo
+    echo-delay: 6t
+    echo-power: 0.45
+    cost-multiplier: 1.40
+
+  # ---- 3. 元素转化 (6) ----
+  convert_fire:
+    name: "<#f97316>烈焰转化符文</#f97316>"
+    icon: FIRE_CHARGE
+    rarity: UNCOMMON
+    topology: ROW
+    load-cost: 1
+    rank-scale: 0.15
+    lore: "将技能伤害转化为<gold>烈焰伤害</gold>并点燃目标，伤害 <green>+10%</green>"
+    unlock: { discipline: conduit, level: 4 }
+    compatible-tags: [skill.active]
+    unique-group: element_convert
+    convert-damage-type: fire
+    damage-multiplier: 1.10
+    append-effects:
+      - ignite: 3s
+
+  convert_frost:
+    name: "<aqua>霜寒转化符文</aqua>"
+    icon: BLUE_ICE
+    rarity: UNCOMMON
+    topology: ROW
+    load-cost: 1
+    rank-scale: 0.15
+    lore: "将技能伤害转化为<aqua>霜寒伤害</aqua>并附加减速与霜寒标记"
+    unlock: { discipline: conduit, level: 4 }
+    compatible-tags: [skill.active]
+    unique-group: element_convert
+    convert-damage-type: frost
+    append-effects:
+      - potion: "slowness 1 3s"
+      - tag: "+state.marked.frostbite 5s"
+
+  convert_lightning:
+    name: "<yellow>雷霆转化符文</yellow>"
+    icon: LIGHTNING_ROD
+    rarity: UNCOMMON
+    topology: COLUMN
+    load-cost: 1
+    rank-scale: 0.15
+    lore: "将技能伤害转化为<yellow>雷霆伤害</yellow>并追加召唤闪电特效，伤害 <green>+12%</green>"
+    unlock: { discipline: conduit, level: 6 }
+    compatible-tags: [skill.active]
+    unique-group: element_convert
+    convert-damage-type: lightning
+    damage-multiplier: 1.12
+    append-effects:
+      - lightning: { cosmetic: true }
+
+  convert_poison:
+    name: "<dark_green>剧毒转化符文</dark_green>"
+    icon: SPIDER_EYE
+    rarity: UNCOMMON
+    topology: DIAGONAL
+    load-cost: 1
+    rank-scale: 0.15
+    lore: "将技能伤害转化为无视护甲的<green>剧毒伤害</green>并施加中毒"
+    unlock: { discipline: sanguine, level: 5 }
+    compatible-tags: [skill.active]
+    unique-group: element_convert
+    convert-damage-type: poison
+    append-effects:
+      - potion: "poison 1 3s"
+
+  convert_void:
+    name: "<dark_purple>虚空转化符文</dark_purple>"
+    icon: ENDER_EYE
+    rarity: RARE
+    topology: DIAGONAL
+    load-cost: 1
+    rank-scale: 0.15
+    lore: "将技能伤害转化为穿甲<dark_purple>虚空伤害</dark_purple>，消耗 <red>+15%</red>"
+    unlock: { discipline: chronos, level: 10 }
+    compatible-tags: [skill.active]
+    unique-group: element_convert
+    convert-damage-type: void
+    cost-multiplier: 1.15
+
+  convert_true:
+    name: "<red>真实穿透符文</red>"
+    icon: NETHERITE_SCRAP
+    rarity: EPIC
+    topology: CROSS
+    load-cost: 2
+    rank-scale: 0.15
+    lore: "将 60% 技能伤害转化为无视护甲与抗性的<red>真实伤害</red>，消耗 <red>+30%</red>"
+    unlock: { master-level: 15 }
+    compatible-tags: [skill.active]
+    unique-group: element_convert
+    convert-damage-type: true
+    convert-ratio: 0.60
+    cost-multiplier: 1.30
+
+  # ---- 4. 附加特效与战术辅助 (6) ----
+  siphon_touch:
+    name: "<#ef4444>汲血之触符文</#ef4444>"
+    icon: GLISTERING_MELON_SLICE
+    rarity: UNCOMMON
+    topology: CROSS
+    load-cost: 1
+    rank-scale: 0.15
+    lore: "技能命中时为自身回复 <green>2 点</green>生命"
+    unlock: { discipline: sanguine, level: 4 }
+    compatible-tags: [skill.active]
+    append-effects:
+      - to: self
+        run: [{ heal: 2 }]
+
+  ward_weaver:
+    name: "<gold>织盾秘印符文</gold>"
+    icon: GOLDEN_APPLE
+    rarity: COMMON
+    topology: CROSS
+    load-cost: 1
+    rank-scale: 0.15
+    lore: "施放技能时为自身附加 <gold>2.5 点</gold>吸收护盾"
+    unlock: { discipline: arcanum, level: 3 }
+    compatible-tags: [skill.active]
+    append-effects:
+      - to: self
+        run: [{ shield: 2.5 }]
+
+  frostbite_ink:
+    name: "<aqua>寒霜印墨符文</aqua>"
+    icon: SNOWBALL
+    rarity: UNCOMMON
+    topology: LINE_2
+    load-cost: 1
+    rank-scale: 0.15
+    lore: "命中附带 3 秒减速与<aqua>霜寒标记</aqua>，配合火环可触发霜火爆破"
+    unlock: { discipline: verdant, level: 4 }
+    compatible-tags: [skill.active]
+    append-effects:
+      - potion: "slowness 1 3s"
+      - tag: "+state.marked.frostbite 5s"
+
+  ember_brand:
+    name: "<gold>余烬烙印符文</gold>"
+    icon: MAGMA_CREAM
+    rarity: UNCOMMON
+    topology: LINE_2
+    load-cost: 1
+    rank-scale: 0.15
+    lore: "命中附带 4 秒燃烧并降低目标防御"
+    unlock: { discipline: kinetic, level: 5 }
+    compatible-tags: [skill.active]
+    append-effects:
+      - ignite: 4s
+      - potion: "weakness 1 3s"
+
+  gravity_well:
+    name: "<dark_purple>引力坍缩符文</dark_purple>"
+    icon: CRYING_OBSIDIAN
+    rarity: RARE
+    topology: DIAGONAL
+    load-cost: 1
+    rank-scale: 0.15
+    lore: "将命中的敌人拉向中心并施加短时重度减速"
+    unlock: { discipline: architect, level: 6 }
+    compatible-tags: [skill.active]
+    append-effects:
+      - pull: 0.55
+      - potion: "slowness 2 2s"
+
+  cherry_trail:
+    name: "<#f9a8d4>落樱织迹符文</#f9a8d4>"
+    icon: CHERRY_LEAVES
+    rarity: COMMON
+    topology: RADIAL
+    load-cost: 0
+    rank-scale: 0.10
+    lore: "零负载！为周围全部相邻技能增添樱花瓣粒子与短暂迅捷（新手纪念符文）"
+    unlock: default
+    compatible-tags: [skill.active]
+    append-effects:
+      - to: self
+        run: [{ potion: "speed 1 2s" }]
+    vfx-append:
+      - particle: { shape: ring, type: CHERRY_LEAVES, radius: 1.8, points: 14 }

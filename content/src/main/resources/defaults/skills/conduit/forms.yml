@@ -1,0 +1,156 @@
+# 灵纹织脉 — 7 项核心元素与奥术施法技能（支持霜火联动与织机符文改写）
+skills:
+  frost_bolt:
+    name: "<aqua>霜寒箭</aqua>"
+    icon: PACKED_ICE
+    lore: "发射高速霜寒弹道造成 <aqua>{dmg}</aqua> 冰伤，减速并施加<aqua>霜寒标记</aqua>（可被余烬火环引爆）"
+    max-level: 5
+    capacity-cost: 1
+    sockets: 2
+    tags: [skill.active, skill.magic, skill.conduit, skill.element.frost, delivery.projectile]
+    vars:
+      dmg: { value: "5.5 + level * 2.2", unit: "点" }
+      mana: { value: "10 + level * 1.2", unit: "魔力" }
+    on-slot-cast:
+      cd: "max(1.2s, 2.4s - level * 0.2s)"
+      cost: { mana: mana, refund-on-miss: true }
+      delivery: { type: projectile, speed: 1.7, range: 26, particle: SNOWFLAKE }
+      do:
+        - damage: { amount: dmg, element: frost, source-tag: skill.conduit.frost_bolt }
+        - potion: "slowness 1 3s"
+        - tag: "+state.marked.frostbite 6s"
+
+  ember_ring:
+    name: "<#f97316>余烬火环</#f97316>"
+    icon: BLAZE_POWDER
+    lore: "引爆自身周围 <white>{rad}</white> 格火环造成 <gold>{dmg}</gold> 烈焰伤；若敌人带有<aqua>霜寒标记</aqua>则额外引爆霜火震荡并获得护盾"
+    parents: [frost_bolt]
+    max-level: 5
+    capacity-cost: 1
+    sockets: 2
+    tags: [skill.active, skill.magic, skill.conduit, skill.element.fire, area.aoe]
+    vars:
+      rad: { value: "4.5 + level * 0.5", unit: "格" }
+      dmg: { value: "6 + level * 2.4", unit: "点" }
+      det: { value: "5 + level * 2.5", unit: "点" }
+    on-slot-cast:
+      cd: "max(3s, 6s - level * 0.5s)"
+      cost: { mana: 18, refund-on-miss: true }
+      do:
+        - to: { type: sphere, radius: rad, team: enemy, max: 10 }
+          run:
+            - damage: { amount: dmg, element: fire, source-tag: skill.conduit.ember_ring }
+            - ignite: 3s
+            - if:
+                when: ["target.has-tag(state.marked.frostbite)"]
+                do:
+                  - damage: { amount: det, element: fire, source-tag: skill.conduit.frostfire }
+                  - tag: "-state.marked.frostbite"
+                  - knockback: 0.5
+                  - to: self
+                    run: [{ shield: "3 + level" }]
+      vfx: [{ ref: frost_nova_cue }]
+
+  arc_lightning:
+    name: "<yellow>连锁雷弧</yellow>"
+    icon: LIGHTNING_ROD
+    lore: "向视线目标释放跳跃雷弧，连续弹射最多 <yellow>{jumps}</yellow> 个敌人造成 <yellow>{dmg}</yellow> 雷伤"
+    parents: [frost_bolt]
+    max-level: 5
+    capacity-cost: 1
+    sockets: 2
+    tags: [skill.active, skill.magic, skill.conduit, skill.element.lightning, delivery.projectile]
+    vars:
+      jumps: { value: "2 + level", unit: "名" }
+      dmg: { value: "5.5 + level * 2.4", unit: "点" }
+    on-slot-cast:
+      cd: "max(3.5s, 7s - level * 0.6s)"
+      cost: { mana: 20, refund-on-miss: true }
+      target: { type: chain, range: 16, jump-radius: 6, max-jumps: jumps, team: enemy }
+      do:
+        - damage: { amount: dmg, element: lightning, source-tag: skill.conduit.arc_lightning }
+        - lightning: { cosmetic: true }
+
+  arcane_zone:
+    name: "<light_purple>奥术法阵</light_purple>"
+    icon: AMETHYST_SHARD
+    lore: "在脚下展开持续 <white>5s</white> 的奥术领域，每秒对范围内敌人造成 <light_purple>{dmg}</light_purple> 魔伤并减速"
+    parents: [ember_ring]
+    max-level: 5
+    capacity-cost: 2
+    sockets: 2
+    tags: [skill.active, skill.magic, skill.conduit, delivery.zone, area.aoe]
+    vars:
+      rad: { value: "4 + level * 0.4", unit: "格" }
+      dmg: { value: "2.5 + level * 1.2", unit: "点" }
+    on-slot-cast:
+      cd: "max(8s, 14s - level * 1s)"
+      cost: { mana: 26 }
+      delivery: { type: zone, radius: rad, duration: 5s, period: 1s, team: enemy, particle: ENCHANT }
+      do:
+        - damage: { amount: dmg, element: magic, source-tag: skill.conduit.arcane_zone }
+        - potion: "slowness 1 2s"
+
+  mana_shield:
+    name: "<#38bdf8>魔力护盾</#38bdf8>"
+    icon: HEART_OF_THE_SEA
+    lore: "受到伤害时自动消耗魔力抵消最多 <aqua>{pct}</aqua> 伤害（魔力不足时自动衰减）"
+    parents: [frost_bolt]
+    max-level: 5
+    capacity-cost: 1
+    tags: [skill.reactive, skill.magic, skill.conduit, skill.defense]
+    vars:
+      pct: "20% + level * 8%"
+    on-damaged:
+      cd: 500ms
+      do:
+        - absorb-with-resource: { resource: mana, ratio: pct, cost-per-damage: 2.2, pause-regen: 2s }
+
+  sonic_lance:
+    name: "<dark_aqua>回响声波</dark_aqua>"
+    icon: ECHO_SHARD
+    lore: "凝聚穿透声波贯穿前方 <white>{dist}</white> 格所有目标，造成 <dark_aqua>{dmg}</dark_aqua> 穿透魔伤"
+    parents: [arc_lightning]
+    max-level: 5
+    capacity-cost: 2
+    sockets: 2
+    tags: [skill.active, skill.magic, skill.conduit, delivery.beam, delivery.projectile]
+    vars:
+      dist: { value: "12 + level * 2", unit: "格" }
+      dmg: { value: "7 + level * 3.0", unit: "点" }
+    on-slot-cast:
+      cd: "max(4s, 8s - level * 0.7s)"
+      cost: { mana: 24, refund-on-miss: true }
+      delivery: { type: beam, range: dist, pierce: 6, particle: SONIC_BOOM }
+      do:
+        - sonic-boom: { damage: dmg }
+
+  starfall_burst:
+    name: "<gradient:#60a5fa:#c084fc>星落聚爆</gradient>"
+    icon: NETHER_STAR
+    glow: true
+    lore: "唤落两段星陨冲击：先引爆 <light_purple>{dmg1}</light_purple> 奥术震荡，1 秒后追加 <dark_purple>{dmg2}</dark_purple> 虚空坍缩"
+    parents: [arcane_zone, sonic_lance]
+    max-level: 5
+    capacity-cost: 2
+    sockets: 2
+    advancement: { frame: CHALLENGE }
+    tags: [skill.active, skill.magic, skill.conduit, skill.element.void, area.aoe]
+    vars:
+      dmg1: { value: "6 + level * 2.5", unit: "点" }
+      dmg2: { value: "8 + level * 3.2", unit: "点" }
+    on-slot-cast:
+      cd: "max(9s, 16s - level * 1.2s)"
+      cost: { mana: 34 }
+      do:
+        - to: { type: sphere, radius: 5.5, team: enemy, max: 12 }
+          run:
+            - damage: { amount: dmg1, element: magic, source-tag: skill.conduit.starfall1 }
+            - pull: 0.45
+        - delay:
+            ticks: 20
+            do:
+              - to: { type: sphere, radius: 5.5, team: enemy, max: 12 }
+                run:
+                  - damage: { amount: dmg2, element: void, source-tag: skill.conduit.starfall2 }
+      vfx: [{ ref: chrono_pulse }]

@@ -1,0 +1,15 @@
+# 织机矩阵：点击格子后选择要摆放的技能、符文或连携桥
+title: '<lang:ui.dialog.loom-picker-title>'
+options:
+  columns: 2
+  after-action: close
+body:
+  intro: '<lang:ui.dialog.loom-picker-body>'
+buttons:
+  entry:
+    source: 'weave:loom-picker-tiles'
+    label: '{row.label}'
+    actions: ['call: weave:loom-pick-tile {row.id}']
+exit:
+  label: '<lang:ui.common.back>'
+  actions: ['call: weave:open-loom']

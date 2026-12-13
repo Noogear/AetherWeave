@@ -1,0 +1,76 @@
+# 学科技能树菜单布局
+title: '<lang:ui.tree.title>'
+options:
+  min-click-delay: 80
+layout:
+  - '.........'
+  - '.........'
+  - '.........'
+  - '.........'
+  - '.........'
+  - 'R#<###I#>'
+icons:
+  '#':
+    display:
+      material: GRAY_STAINED_GLASS_PANE
+      name: ' '
+      hide-tooltip: true
+  '.':
+    source: 'weave:tree-skills'
+    empty-icon: 'X'
+    display:
+      name: '<lang:ui.tree.entry-name>'
+      lore:
+        - '<lang:ui.tree.entry-lore>'
+    actions:
+      left:
+        - 'call: weave:skill-click LEFT'
+      right:
+        - 'call: weave:skill-click RIGHT'
+      shift-left:
+        - 'call: weave:skill-click SHIFT_LEFT'
+      shift-right:
+        - 'call: weave:skill-click SHIFT_RIGHT'
+  'X':
+    display:
+      material: AIR
+  'R':
+    display:
+      material: ARROW
+      name: '<lang:ui.common.back>'
+    actions:
+      all:
+        - 'call: weave:open-hub'
+  'I':
+    display:
+      material: ENCHANTED_BOOK
+      glow: true
+      name: '<lang:ui.tree.info-name>'
+      lore:
+        - '<lang:ui.tree.info-lore>'
+  '<':
+    icons:
+      - condition: '{page.has_prev} == false'
+        display:
+          material: GRAY_STAINED_GLASS_PANE
+          name: ' '
+          hide-tooltip: true
+    display:
+      material: SPECTRAL_ARROW
+      name: '<lang:ui.common.prev>'
+    actions:
+      all:
+        - 'page: prev'
+  '>':
+    icons:
+      - condition: '{page.has_next} == false'
+        display:
+          material: GRAY_STAINED_GLASS_PANE
+          name: ' '
+          hide-tooltip: true
+    display:
+      material: SPECTRAL_ARROW
+      name: '<lang:ui.common.next>'
+    actions:
+      all:
+        - 'page: next'

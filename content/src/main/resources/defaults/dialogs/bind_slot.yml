@@ -1,0 +1,15 @@
+# 快捷施放槽：选择要绑定的主动技能
+title: '<lang:ui.dialog.bind-slot-title>'
+options:
+  columns: 2
+  after-action: close
+body:
+  intro: '<lang:ui.dialog.bind-slot-body>'
+buttons:
+  entry:
+    source: 'weave:bindable-skills'
+    label: '{row.label}'
+    actions: ['call: weave:bind-slot-pick {row.id}']
+exit:
+  label: '<lang:ui.common.back>'
+  actions: ['call: weave:open-bindings']

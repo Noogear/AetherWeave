@@ -1,0 +1,140 @@
+# 锋势织脉 — 7 项核心动作武技（零废凑数被动）
+skills:
+  riposte_parry:
+    name: "<gold>精准招架</gold>"
+    icon: SHIELD
+    lore: "举盾成功格挡时震退攻击者，反击 <red>{dmg}</red> 物理伤害并获得护盾"
+    max-level: 5
+    capacity-cost: 1
+    tags: [skill.reactive, skill.combat, skill.kinetic, area.aoe]
+    vars:
+      dmg: { value: "4 + level * 2.0", unit: "点" }
+    on-parry:
+      cd: "max(1.5s, 4s - level * 0.4s)"
+      target: attacker
+      do:
+        - damage: { amount: dmg, element: physical, source-tag: skill.kinetic.riposte }
+        - knockback: 0.65
+        - potion: "weakness 1 3s"
+        - to: self
+          run: [{ shield: "2 + level * 0.8" }]
+      vfx: [{ ref: holy_shield }]
+
+  crescent_slash:
+    name: "<red>新月剑气</red>"
+    icon: IRON_SWORD
+    lore: "施法态释放穿透剑气斩波，对前方直线敌人造成 <red>{dmg}</red> 物理伤害"
+    parents: [riposte_parry]
+    max-level: 5
+    capacity-cost: 1
+    sockets: 2
+    tags: [skill.active, skill.combat, skill.kinetic, delivery.beam, delivery.projectile]
+    vars:
+      dmg: { value: "6 + level * 2.5", unit: "点" }
+      range: { value: "9 + level * 1.5", unit: "格" }
+    on-slot-cast:
+      cd: "max(2.5s, 5.5s - level * 0.5s)"
+      cost: { stamina: 16, refund-on-miss: true }
+      delivery: { type: beam, range: range, pierce: 3, particle: SWEEP_ATTACK }
+      do:
+        - damage: { amount: dmg, element: physical, source-tag: skill.kinetic.crescent }
+        - knockback: 0.35
+      vfx: [{ ref: crimson_ring }]
+
+  meteor_dive:
+    name: "<#f97316>流星坠击</#f97316>"
+    icon: MACE
+    lore: "高处坠落着地时减免摔落伤害并震击周围 <white>{rad}</white> 格敌人造成 <red>{dmg}</red> 伤害"
+    parents: [riposte_parry]
+    max-level: 5
+    capacity-cost: 1
+    sockets: 1
+    tags: [skill.active, skill.reactive, skill.combat, skill.kinetic, area.aoe]
+    vars:
+      rad: { value: "3.5 + level * 0.5", unit: "格" }
+      dmg: { value: "6 + level * 2.8", unit: "点" }
+    on-fall-land:
+      when: ["fall_distance >= 3.5"]
+      cd: "max(3s, 6s - level * 0.5s)"
+      modifiers:
+        damage: "* 0.25"
+      do:
+        - to: { type: ground-sphere, radius: rad, team: enemy, max: 10 }
+          run:
+            - damage: { amount: dmg, element: physical, source-tag: skill.kinetic.meteor }
+            - knockback: 0.6
+      vfx: [{ ref: earth_smash }]
+
+  throwing_axe:
+    name: "<gold>回旋飞斧</gold>"
+    icon: DIAMOND_AXE
+    lore: "手持斧类施法掷出旋转回旋飞斧（事务托管防丢），穿透沿途敌人造成 <red>{dmg}</red> 伤害"
+    parents: [crescent_slash]
+    max-level: 5
+    capacity-cost: 2
+    sockets: 2
+    tags: [skill.active, skill.combat, skill.kinetic, delivery.projectile]
+    vars:
+      dmg: { value: "8 + level * 2.8", unit: "点" }
+      dist: { value: "13 + level * 2", unit: "格" }
+    on-slot-cast:
+      when: ["holding:#axes"]
+      cd: "max(2.5s, 5.5s - level * 0.5s)"
+      cost: { stamina: 14, refund-on-miss: true }
+      module: weave:throwing_axe
+      config: { damage: dmg, range: dist }
+
+  cloud_piercer:
+    name: "<aqua>穿云灵矢</aqua>"
+    icon: BOW
+    lore: "拉弓射击自动消耗体力加速箭矢并追加 <red>{bonus}</red> 穿透伤害"
+    parents: [riposte_parry]
+    max-level: 5
+    capacity-cost: 1
+    tags: [skill.reactive, skill.combat, skill.kinetic, delivery.projectile]
+    vars:
+      bonus: { value: "2 + level * 1.4", unit: "点" }
+    on-shoot-bow:
+      cd: 1s
+      do:
+        - boost-projectile-by-resource: { resource: stamina, max-cost: 8, speed-mult: "1.18 + level * 0.05", damage-add: bonus }
+
+  impale_pin:
+    name: "<#ef4444>贯墙钉刺</#ef4444>"
+    icon: TRIDENT
+    lore: "投射物命中时将敌人钉向后方墙体并施加短时定身与 <red>{dmg}</red> 追加伤害"
+    parents: [cloud_piercer]
+    max-level: 4
+    capacity-cost: 1
+    tags: [skill.reactive, skill.combat, skill.kinetic, delivery.projectile]
+    vars:
+      dmg: { value: "3 + level * 1.5", unit: "点" }
+    on-projectile-hit:
+      when: [hit-entity]
+      cd: "max(2.5s, 5s - level * 0.5s)"
+      target: victim
+      do:
+        - pin-to-wall: { force: 1.1, duration: "2s" }
+        - damage: { amount: dmg, element: physical, source-tag: skill.kinetic.impale }
+
+  wind_step:
+    name: "<#38bdf8>疾风二段跃</#38bdf8>"
+    icon: WIND_CHARGE
+    glow: true
+    lore: "空中再次按跳跃触发疾风二段跃，获得短时摔落免疫与迅捷爆发"
+    parents: [meteor_dive]
+    max-level: 4
+    capacity-cost: 2
+    advancement: { frame: CHALLENGE }
+    tags: [skill.active, skill.movement, skill.kinetic]
+    vars:
+      boost: { value: "0.75 + level * 0.12", unit: "倍" }
+    on-midair-jump:
+      cd: "max(2s, 4.5s - level * 0.5s)"
+      cost: { stamina: 12 }
+      target: self
+      do:
+        - velocity: { forward: boost, upward: 0.62 }
+        - negate-fall: 3s
+        - potion: "speed 1 2s"
+      vfx: [{ ref: rift_flash }]

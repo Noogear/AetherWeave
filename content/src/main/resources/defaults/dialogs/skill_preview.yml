@@ -1,0 +1,15 @@
+# 技能试放沙盒预览弹窗
+title: '<lang:preview.title>'
+options:
+  columns: 2
+  after-action: close
+body:
+  summary: '{body_text}'
+buttons:
+  cast:
+    condition: '{can_cast} == true'
+    label: '<lang:preview.cast-button>'
+    actions: ['call: weave:preview-cast']
+exit:
+  label: '<lang:ui.common.close>'
+  actions: ['close']

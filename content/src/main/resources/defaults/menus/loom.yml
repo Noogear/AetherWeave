@@ -1,0 +1,123 @@
+# 以太织机 2D 空间编织矩阵（100% 声明式布局，未来接入 CraftEngine 54 格背景贴图只需改 title 与 # 材质）
+title: '<lang:ui.loom.title>'
+options:
+  min-click-delay: 80
+layout:
+  - 'P.......R'
+  - 'L.......W'
+  - 'B.......A'
+  - 'M.......C'
+  - 'H.......?'
+  - '#########'
+icons:
+  '#':
+    display:
+      material: BLACK_STAINED_GLASS_PANE
+      name: ' '
+      hide-tooltip: true
+  '.':
+    source: 'weave:loom-grid'
+    empty-icon: 'X'
+    display:
+      name: '<lang:ui.loom.cell-name>'
+      lore:
+        - '<lang:ui.loom.cell-lore>'
+    actions:
+      left:
+        - 'call: weave:loom-cell LEFT'
+      right:
+        - 'call: weave:loom-cell RIGHT'
+      shift-left:
+        - 'call: weave:loom-cell SHIFT_LEFT'
+      shift-right:
+        - 'call: weave:loom-cell SHIFT_RIGHT'
+  'X':
+    display:
+      material: AIR
+  'P':
+    display:
+      material: NETHER_STAR
+      glow: true
+      name: '<lang:ui.loom.status-name>'
+      lore:
+        - '<lang:ui.loom.status-lore>'
+  'L':
+    display:
+      material: CHEST_MINECART
+      name: '<lang:ui.hub.loadouts-name>'
+      lore:
+        - '<lang:ui.hub.loadouts-lore>'
+    actions:
+      all:
+        - 'call: weave:open-loadouts'
+  'B':
+    display:
+      material: BLAZE_ROD
+      name: '<lang:ui.hub.bindings-name>'
+      lore:
+        - '<lang:ui.hub.bindings-lore>'
+    actions:
+      all:
+        - 'call: weave:open-bindings'
+  'M':
+    display:
+      material: COMPARATOR
+      name: '<lang:ui.loom.stance-name>'
+      lore:
+        - '<lang:ui.loom.stance-lore>'
+    actions:
+      all:
+        - 'call: weave:loom-stance-prefs'
+  'H':
+    display:
+      material: KNOWLEDGE_BOOK
+      name: '<lang:ui.loom.back-hub-name>'
+      lore:
+        - '<lang:ui.loom.back-hub-lore>'
+    actions:
+      all:
+        - 'call: weave:open-hub'
+  'R':
+    display:
+      material: ECHO_SHARD
+      glow: true
+      name: '<lang:ui.loom.resonance-name>'
+      lore:
+        - '<lang:ui.loom.resonance-lore>'
+    actions:
+      all:
+        - 'call: weave:loom-resonance'
+  'W':
+    display:
+      material: LOOM
+      name: '<lang:ui.loom.forge-name>'
+      lore:
+        - '<lang:ui.loom.forge-lore>'
+    actions:
+      all:
+        - 'call: weave:open-forge'
+  'A':
+    display:
+      material: AMETHYST_CLUSTER
+      glow: true
+      name: '<lang:ui.loom.auto-name>'
+      lore:
+        - '<lang:ui.loom.auto-lore>'
+    actions:
+      all:
+        - 'call: weave:loom-auto'
+  'C':
+    display:
+      material: BARRIER
+      name: '<lang:ui.loom.clear-name>'
+      lore:
+        - '<lang:ui.loom.clear-lore>'
+    actions:
+      all:
+        - 'call: weave:loom-clear'
+  '?':
+    display:
+      material: WRITABLE_BOOK
+      name: '<lang:ui.loom.help-name>'
+      lore:
+        - '<lang:ui.loom.help-lore>'

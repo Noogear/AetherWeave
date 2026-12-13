@@ -1,0 +1,187 @@
+# 14 条以太织造台配方（消耗原版/CraftEngine材料 + 经验等级 + 以太织丝，锻造可交易实体符文与连携桥）
+recipes:
+  forge_chain_conduit:
+    name: "<aqua>织造 · 连锁传导符文</aqua>"
+    result-kind: RUNE
+    result: augment:chain_conduit
+    amount: 1
+    dust: 2
+    exp-levels: 5
+    require-aspect: conduit
+    require-level: 5
+    ingredients:
+      COPPER_INGOT: 16
+      AMETHYST_SHARD: 8
+
+  forge_multi_split:
+    name: "<gold>织造 · 多重分裂符文</gold>"
+    result-kind: RUNE
+    result: augment:multi_split
+    amount: 1
+    dust: 2
+    exp-levels: 5
+    require-aspect: kinetic
+    require-level: 5
+    ingredients:
+      PRISMARINE_CRYSTALS: 12
+      ARROW: 32
+
+  forge_homing_guide:
+    name: "<light_purple>织造 · 追踪引导符文</light_purple>"
+    result-kind: RUNE
+    result: augment:homing_guide
+    amount: 1
+    dust: 3
+    exp-levels: 6
+    ingredients:
+      COMPASS: 2
+      ENDER_PEARL: 6
+
+  forge_extra_charge:
+    name: "<gold>织造 · 额外充能符文</gold>"
+    result-kind: RUNE
+    result: augment:extra_charge
+    amount: 1
+    dust: 5
+    exp-levels: 10
+    require-aspect: chronos
+    require-level: 6
+    ingredients:
+      CLOCK: 4
+      BLAZE_ROD: 8
+
+  forge_echo_recast:
+    name: "<dark_purple>织造 · 回响连发符文</dark_purple>"
+    result-kind: RUNE
+    result: augment:echo_recast
+    amount: 1
+    dust: 6
+    exp-levels: 12
+    require-aspect: chronos
+    require-level: 10
+    ingredients:
+      ECHO_SHARD: 4
+      AMETHYST_BLOCK: 4
+
+  forge_convert_void:
+    name: "<dark_purple>织造 · 虚空转化符文</dark_purple>"
+    result-kind: RUNE
+    result: augment:convert_void
+    amount: 1
+    dust: 3
+    exp-levels: 8
+    ingredients:
+      ENDER_EYE: 6
+      CRYING_OBSIDIAN: 4
+
+  forge_convert_true:
+    name: "<red>织造 · 真实穿透符文</red>"
+    result-kind: RUNE
+    result: augment:convert_true
+    amount: 1
+    dust: 6
+    exp-levels: 14
+    ingredients:
+      NETHERITE_SCRAP: 2
+      BLAZE_POWDER: 16
+
+  forge_chrono_overclock:
+    name: "<gold>织造 · 时序超频史诗符文</gold>"
+    result-kind: RUNE
+    result: augment:chrono_overclock
+    amount: 1
+    dust: 8
+    exp-levels: 15
+    require-aspect: chronos
+    require-level: 12
+    ingredients:
+      RECOVERY_COMPASS: 1
+      GOLD_BLOCK: 4
+
+  forge_prism_splitter:
+    name: "<gradient:#38bdf8:#fbbf24>织造 · 棱镜散射大师符文</gradient>"
+    result-kind: RUNE
+    result: augment:prism_splitter
+    amount: 1
+    dust: 12
+    exp-levels: 20
+    ingredients:
+      HEART_OF_THE_SEA: 1
+      PRISMARINE_CRYSTALS: 24
+      DIAMOND: 8
+
+  forge_tempest_arc:
+    name: "<gradient:#eab308:#38bdf8>织造 · 风暴雷弧大师符文</gradient>"
+    result-kind: RUNE
+    result: augment:tempest_arc
+    amount: 1
+    dust: 12
+    exp-levels: 20
+    ingredients:
+      HEART_OF_THE_SEA: 1
+      LIGHTNING_ROD: 8
+      DIAMOND: 8
+
+  forge_void_singularity:
+    name: "<gradient:#7c3aed:#06b6d4>织造 · 虚空奇点大师符文</gradient>"
+    result-kind: RUNE
+    result: augment:void_singularity
+    amount: 1
+    dust: 14
+    exp-levels: 22
+    ingredients:
+      END_CRYSTAL: 2
+      ECHO_SHARD: 6
+      NETHERITE_SCRAP: 2
+
+  forge_astral_convergence:
+    name: "<gradient:#60a5fa:#f472b6>织造 · 星穹汇聚大师符文</gradient>"
+    result-kind: RUNE
+    result: augment:astral_convergence
+    amount: 1
+    dust: 18
+    exp-levels: 30
+    ingredients:
+      NETHER_STAR: 1
+      AMETHYST_BLOCK: 8
+      DIAMOND_BLOCK: 2
+
+  forge_eternal_echo:
+    name: "<gradient:#c084fc:#ec4899>织造 · 永恒回响大师符文</gradient>"
+    result-kind: RUNE
+    result: augment:eternal_echo
+    amount: 1
+    dust: 14
+    exp-levels: 24
+    require-aspect: chronos
+    require-level: 12
+    ingredients:
+      SCULK_CATALYST: 2
+      ECHO_SHARD: 8
+      AMETHYST_BLOCK: 6
+
+  forge_crit_relay:
+    name: "<gold>织造 · 暴击连携桥</gold>"
+    result-kind: CONDUIT
+    result: conduit:crit_relay
+    amount: 1
+    dust: 6
+    exp-levels: 12
+    require-aspect: kinetic
+    require-level: 8
+    ingredients:
+      COMPARATOR: 4
+      BLAZE_ROD: 6
+      DIAMOND: 4
+
+  forge_cast_relay:
+    name: "<gradient:#c084fc:#fbbf24>织造 · 施法双联大师桥</gradient>"
+    result-kind: CONDUIT
+    result: conduit:cast_relay
+    amount: 1
+    dust: 15
+    exp-levels: 25
+    ingredients:
+      NETHER_STAR: 1
+      END_ROD: 8
+      ECHO_SHARD: 4

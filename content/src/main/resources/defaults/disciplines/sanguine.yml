@@ -1,0 +1,11 @@
+id: sanguine
+domain: combat
+name: "<gradient:#dc2626:#7f1d1d>蚀血织脉</gradient>"
+lore: "骸骨收割、连锁尸爆、追魂骨矛、鲜血宝珠与瘟疫蔓延 —— 以战养战的死灵血法之脉"
+icon: CRIMSON_FUNGUS
+order: 4
+max-level: 50
+xp-formula: "110 * (level ^ 1.45)"
+points-per-level: "1"
+bossbar-color: PINK
+advancement-background: "minecraft:gui/advancements/backgrounds/nether"

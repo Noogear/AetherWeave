@@ -1,0 +1,134 @@
+# 匠构织脉 — 7 项零红石、低频高实用的空岛与建筑神技
+skills:
+  mason_reach:
+    name: "<yellow>匠师长臂</yellow>"
+    icon: SCAFFOLDING
+    lore: "永久延长方块放置与交互距离 <green>+{reach}</green> 格，并减免高空施工摔落伤害"
+    max-level: 5
+    capacity-cost: 1
+    tags: [skill.passive, skill.reactive, skill.utility, skill.architect]
+    vars:
+      reach: { value: "0.8 + level * 0.5", unit: "格" }
+    on-passive:
+      do: [{ attribute: { id: block_interaction_range, add: reach } }]
+    on-fall-land:
+      modifiers:
+        damage: "* max(0.25, 1 - level * 0.15)"
+
+  elevator:
+    name: "<light_purple>以太电梯</light_purple>"
+    icon: ENDER_PEARL
+    lore: "站在电梯方块上跳跃上升、潜行下降，最大跨度 <aqua>{span}</aqua> 格（潜行手持末影珍珠右键羊毛点化，兼容 CraftEngine 电梯方块）"
+    parents: [mason_reach]
+    max-level: 3
+    capacity-cost: 1
+    tags: [skill.reactive, skill.utility, skill.architect]
+    vars:
+      span: { 1: 32, 2: 48, 3: 64, unit: "格" }
+    managed-blocks:
+      elevator: { external-blocks: ["ce:elevator_block"], allow-manual-mark: true, protect-piston: true }
+    preferences:
+      ascent:  { type: TOGGLE, default: true, label: "跳跃上升" }
+      descent: { type: TOGGLE, default: true, label: "潜行下降" }
+    milestones:
+      elevator_100: { type: COUNTER, counter: trips, target: 100, frame: CHALLENGE, reward-xp: 300, title: "垂直穿梭者", description: "累计乘坐以太电梯 100 次" }
+    on-shift-right-click#activate:
+      when: ["holding:ENDER_PEARL", "block:#wool"]
+      cost: { item: "ENDER_PEARL 1", refund-on-miss: true }
+      target: event-block
+      do: [{ mark-block: "managed:elevator" }]
+    on-jump#up:
+      when: ["standing-on:managed:elevator", "pref:ascent"]
+      target: { type: column-up, max-distance: span, match: "managed:elevator", headroom: 2 }
+      do: [{ teleport-top: safe }, { inc-counter: trips }]
+      vfx: [{ ref: elevator_portal_up }]
+    on-sneak#down:
+      when: ["standing-on:managed:elevator", "pref:descent"]
+      target: { type: column-down, max-distance: span, match: "managed:elevator", headroom: 2 }
+      do: [{ teleport-top: safe }, { inc-counter: trips }]
+      vfx: [{ ref: elevator_portal_down }]
+
+  auto_bridge:
+    name: "<gold>自动搭桥</gold>"
+    icon: OAK_SLAB
+    lore: "潜行向空岛外沿移动时，自动消耗副手方块在脚下铺路，无需转身倒走"
+    parents: [mason_reach]
+    max-level: 3
+    capacity-cost: 1
+    tags: [skill.reactive, skill.utility, skill.architect]
+    on-move:
+      when: [sneaking]
+      cd: "max(80ms, 180ms - level * 30ms)"
+      do: [{ place-from-inventory: true }]
+
+  chalk_fill:
+    name: "<white>粉笔选区填充</white>"
+    icon: CALCITE
+    lore: "首次施法标记起点、二次施法标记终点，自动消耗背包方块填充最多 <aqua>{max}</aqua> 格区域"
+    parents: [auto_bridge]
+    max-level: 4
+    capacity-cost: 1
+    sockets: 1
+    tags: [skill.active, skill.utility, skill.architect]
+    vars:
+      max: { value: "16 + level * 12", unit: "格" }
+    on-slot-cast:
+      cd: 1.5s
+      cost: { stamina: 8, refund-on-miss: true }
+      module: weave:chalk_fill
+      config: { max-blocks: max }
+
+  surface_swap:
+    name: "<#f472b6>以太换面</#f472b6>"
+    icon: POLISHED_DEEPSLATE
+    lore: "对准墙面或地面施法，将相连的最多 <aqua>{max}</aqua> 格同材质表面瞬间替换为副手/主手建筑方块，并完整返还原方块"
+    parents: [chalk_fill]
+    max-level: 4
+    capacity-cost: 1
+    sockets: 1
+    tags: [skill.active, skill.utility, skill.architect]
+    vars:
+      max: { value: "9 + level * 10", unit: "格" }
+    on-slot-cast:
+      cd: 1.5s
+      cost: { stamina: 8, refund-on-miss: true }
+      module: weave:surface_swap
+      config: { max-blocks: max, reach: 9 }
+
+  block_rotator:
+    name: "<aqua>方块轮转匠手</aqua>"
+    icon: DEBUG_STICK
+    lore: "对准楼梯、原木、台阶或定向方块施法原地旋转朝向（潜行施法上下翻转楼梯/活板门）"
+    parents: [mason_reach]
+    max-level: 2
+    capacity-cost: 1
+    tags: [skill.active, skill.utility, skill.architect]
+    on-slot-cast:
+      cd: 250ms
+      module: weave:block_rotator
+      config: { reach: 8 }
+
+  sky_builder:
+    name: "<gradient:#f472b6:#fbbf24>悬浮施工态</gradient>"
+    icon: ELYTRA
+    glow: true
+    lore: "施法态一键切换短时建造悬浮（飞行每秒消耗 <aqua>3.5</aqua> 魔力，耗尽自动安全落地并附带 4 秒免摔）"
+    parents: [elevator, surface_swap]
+    max-level: 3
+    capacity-cost: 2
+    advancement: { frame: CHALLENGE }
+    tags: [skill.toggle, skill.utility, skill.architect]
+    vars:
+      drain: "max(2, 4.5 - level * 0.8)"
+    on-toggle:
+      gesture: slot-cast
+      interval: 1s
+      on-start:
+        do: [{ allow-flight: true }]
+      on-tick:
+        when: [flying]
+        cost: { mana: drain, on-fail: stop-toggle }
+      on-stop:
+        do:
+          - allow-flight: false
+          - negate-fall: 4s

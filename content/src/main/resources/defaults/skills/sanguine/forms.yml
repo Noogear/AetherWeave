@@ -1,0 +1,141 @@
+# 蚀血织脉 — 7 项核心尸骸连爆、鲜血献祭与瘟疫扩散技能
+skills:
+  bone_harvest:
+    name: "<white>骸骨收割</white>"
+    icon: BONE
+    lore: "附近 12 格内敌人倒下时自动留存 15 秒尸骸标记（驱动尸爆与骨矛），并汲取少量生命"
+    max-level: 3
+    capacity-cost: 1
+    tags: [skill.reactive, skill.combat, skill.sanguine]
+    vars:
+      heal: { value: "0.8 + level * 0.5", unit: "点" }
+    on-entity-death-near:
+      do:
+        - record-corpse: 15s
+        - to: self
+          run: [{ heal: heal }]
+
+  corpse_explosion:
+    name: "<dark_red>连锁尸爆</dark_red>"
+    icon: TNT
+    lore: "引爆附近最多 <yellow>{maxc}</yellow> 具尸骸，每具造成 <red>{dmg}</red> 虚空爆伤"
+    parents: [bone_harvest]
+    max-level: 5
+    capacity-cost: 2
+    sockets: 2
+    tags: [skill.active, skill.combat, skill.sanguine, area.aoe, skill.element.void]
+    vars:
+      maxc: { value: "2 + level", unit: "具" }
+      dmg: { value: "7.5 + level * 3.0", unit: "点" }
+    on-slot-cast:
+      cd: "max(2.5s, 5.5s - level * 0.5s)"
+      cost: { mana: 16, refund-on-miss: true }
+      max-chain-depth: 3
+      source-tag: skill.sanguine.corpse_explosion
+      module: weave:corpse_explosion
+      config: { search-radius: 12, blast-radius: 4.2, max-corpses: maxc, damage: dmg }
+
+  bone_lance:
+    name: "<#e2e8f0>追魂骨矛</#e2e8f0>"
+    icon: SPECTRAL_ARROW
+    lore: "消耗附近尸骸射出 <yellow>{cnt}</yellow> 根自动索敌骨矛，每发造成 <red>{dmg}</red> 伤害"
+    parents: [bone_harvest]
+    max-level: 5
+    capacity-cost: 1
+    sockets: 2
+    tags: [skill.active, skill.combat, skill.sanguine, delivery.projectile]
+    vars:
+      cnt: { value: "2 + level", unit: "根" }
+      dmg: { value: "6 + level * 2.3", unit: "点" }
+    on-slot-cast:
+      cd: "max(2s, 4.5s - level * 0.4s)"
+      cost: { mana: 14, refund-on-miss: true }
+      module: weave:bone_lance
+      config: { count: cnt, damage: dmg }
+
+  blood_pact:
+    name: "<red>鲜血契约</red>"
+    icon: CRIMSON_FUNGUS
+    lore: "献祭 <red>3 点生命</red>，立刻换取 6 秒力量 II、迅捷 I 与高额护盾爆发"
+    parents: [bone_harvest]
+    max-level: 4
+    capacity-cost: 1
+    sockets: 1
+    tags: [skill.active, skill.combat, skill.sanguine]
+    vars:
+      sh: { value: "4 + level * 1.5", unit: "点" }
+    on-slot-cast:
+      when: ["hp >= 6"]
+      cd: "max(7s, 13s - level * 1.2s)"
+      cost: { health: 3 }
+      target: self
+      do:
+        - potion: "strength 2 6s"
+        - potion: "speed 1 6s"
+        - shield: sh
+
+  blood_globe:
+    name: "<#ef4444>鲜血宝珠</#ef4444>"
+    icon: REDSTONE_BLOCK
+    lore: "击杀敌人高概率掉落可拾取血珠，拾取回复 <green>{heal}</green> 点生命"
+    parents: [blood_pact]
+    max-level: 4
+    capacity-cost: 1
+    tags: [skill.reactive, skill.sustain, skill.sanguine]
+    vars:
+      heal: { value: "3 + level * 1.3", unit: "点" }
+    on-kill:
+      when: ["chance(50% + level * 10%)"]
+      do:
+        - spawn-blood-globe: { heal: heal, duration: 10s }
+
+  plague_spread:
+    name: "<dark_green>瘟疫蔓延</dark_green>"
+    icon: FERMENTED_SPIDER_EYE
+    lore: "攻击施加<dark_green>瘟疫印记</dark_green>；染疫敌人阵亡时毒爆 6 格并传染周围所有目标"
+    parents: [corpse_explosion]
+    max-level: 4
+    capacity-cost: 1
+    sockets: 1
+    tags: [skill.active, skill.reactive, skill.combat, skill.sanguine, area.aoe, skill.element.poison]
+    vars:
+      dmg: { value: "4 + level * 1.8", unit: "点" }
+    on-attack#infect:
+      when: ["chance(35% + level * 10%)"]
+      target: victim
+      do:
+        - tag: "+state.plague 7s"
+        - potion: "weakness 1 4s"
+    on-kill#spread:
+      when: ["target.has-tag(state.plague)"]
+      do:
+        - spread-tag: { tag: state.plague, radius: 6, duration: 7s }
+        - to: { type: sphere, radius: 6, team: enemy, max: 10 }
+          run:
+            - damage: { amount: dmg, element: poison, source-tag: skill.sanguine.plague }
+            - potion: "poison 1 3s"
+
+  last_rites:
+    name: "<gradient:#dc2626:#f59e0b>终末血祭</gradient>"
+    icon: TOTEM_OF_UNDYING
+    glow: true
+    lore: "承受致命一击时自动触发不死血祭：保留生机、回复 <green>{heal}</green> 生命并震飞近敌"
+    parents: [blood_globe, plague_spread]
+    max-level: 3
+    capacity-cost: 2
+    advancement: { frame: CHALLENGE }
+    tags: [skill.reactive, skill.defense, skill.sanguine]
+    vars:
+      heal: { value: "6 + level * 2.5", unit: "点" }
+    on-death-prevent:
+      cd: "max(90s, 180s - level * 30s)"
+      modifiers:
+        prevent-death: true
+      target: self
+      do:
+        - heal: heal
+        - shield: 6
+        - potion: "regeneration 2 4s"
+        - to: { type: sphere, radius: 5, team: enemy, max: 10 }
+          run: [{ knockback: 0.9 }]
+      vfx: [{ ref: holy_shield }]
