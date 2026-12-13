@@ -4,6 +4,8 @@ import com.aether.weave.api.model.DomainDefinitions.StatDefinition;
 import com.aether.weave.engine.compile.SlotTables;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.runtime.CompiledPlayerWeave;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
 import org.bukkit.NamespacedKey;
@@ -28,12 +30,12 @@ import java.util.regex.Pattern;
  * Generation-fenced MC 26.3 native {@link AttributeModifier} delta synchronizer.
  * Every modifier uses namespace {@code aetherweave} for deterministic, leak-free cleanup.
  */
-public final class AttributeSyncService {
+public final class AttributeSyncService implements AutoCloseable {
 
     public static final String MODIFIER_NAMESPACE = "aetherweave";
     private static final Pattern INVALID_KEY_CHARS = Pattern.compile("[^a-z0-9._/-]");
-    private static final ConcurrentHashMap<String, Attribute> ATTR_CACHE = new ConcurrentHashMap<>();
 
+    private final Cache<String, Attribute> attrCache = Caffeine.newBuilder().maximumSize(256).build();
     private final ConcurrentHashMap<UUID, AtomicLong> generations = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, Map<NamespacedKey, Attribute>> applied = new ConcurrentHashMap<>();
 
@@ -148,9 +150,9 @@ public final class AttributeSyncService {
         generations.remove(pid);
     }
 
-    public static @Nullable Attribute resolveAttribute(String raw) {
+    public @Nullable Attribute resolveAttribute(String raw) {
         if (raw == null || raw.isBlank()) return null;
-        Attribute cached = ATTR_CACHE.get(raw);
+        Attribute cached = attrCache.getIfPresent(raw);
         if (cached != null) return cached;
         String norm = raw.trim().toLowerCase(Locale.ROOT).replace('-', '_');
         if (norm.startsWith("generic.")) norm = norm.substring("generic.".length());
@@ -158,8 +160,19 @@ public final class AttributeSyncService {
         NamespacedKey key = norm.contains(":") ? NamespacedKey.fromString(norm) : NamespacedKey.minecraft(norm);
         if (key == null) return null;
         Attribute resolved = RegistryAccess.registryAccess().getRegistry(RegistryKey.ATTRIBUTE).get(key);
-        if (resolved != null) ATTR_CACHE.putIfAbsent(raw, resolved);
+        if (resolved != null) attrCache.put(raw, resolved);
         return resolved;
+    }
+
+    public void clearAttributeCache() {
+        attrCache.invalidateAll();
+    }
+
+    @Override
+    public void close() {
+        applied.clear();
+        generations.clear();
+        attrCache.invalidateAll();
     }
 
     private static String sanitizeKey(String raw) {

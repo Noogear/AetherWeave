@@ -12,6 +12,8 @@ import com.aether.weave.api.spi.PrimitiveMetadata.StrandRegistry;
 import com.aether.weave.api.spi.StrandRuntime.CompiledEffect;
 import com.aether.weave.api.spi.StrandRuntime.EffectCompiler;
 import com.aether.weave.plugin.runtime.RuntimeInvocation;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
 import org.bukkit.Bukkit;
@@ -36,21 +38,25 @@ import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.util.Vector;
 
+import java.time.Duration;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Registers all built-in combat effect compilers into {@link StrandRegistry}.
+ * Tracks active timed shields per instance in a bounded, auto-expiring Caffeine cache.
  */
-public final class CombatEffects {
+public final class CombatEffects implements AutoCloseable {
 
     private record ShieldGrant(long token, double granted) {}
 
-    private static final ConcurrentHashMap<UUID, ShieldGrant> ACTIVE_SHIELDS = new ConcurrentHashMap<>();
-    private static final AtomicLong SHIELD_SEQ = new AtomicLong(0L);
+    private final Cache<UUID, ShieldGrant> activeShields = Caffeine.newBuilder()
+            .maximumSize(4096)
+            .expireAfterWrite(Duration.ofMinutes(10))
+            .build();
+    private final AtomicLong shieldSeq = new AtomicLong(0L);
 
     private static final EquipmentSlot[] ARMOR_SLOTS = {
             EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET
@@ -91,9 +97,28 @@ public final class CombatEffects {
         }
     }
 
-    private CombatEffects() {}
+    public CombatEffects() {}
 
     public static void registerAll(StrandRegistry reg) {
+        new CombatEffects().register(reg);
+    }
+
+    public static CombatEffects createAndRegister(StrandRegistry reg) {
+        CombatEffects instance = new CombatEffects();
+        instance.register(reg);
+        return instance;
+    }
+
+    public void clearActiveShields() {
+        activeShields.invalidateAll();
+    }
+
+    @Override
+    public void close() {
+        clearActiveShields();
+    }
+
+    public void register(StrandRegistry reg) {
         reg.registerEffect(new PrimitiveMetadata("damage", Category.EFFECT, "Deal typed damage through DamagePipeline",
                 Map.of("amount", ParamSchema.of("string", "Damage formula", true),
                         "element", ParamSchema.of("string", "Damage type ID from stats.yml", false),
@@ -166,20 +191,21 @@ public final class CombatEffects {
                     le.setAbsorptionAmount(next);
                     if (durTicks > 0L && next > 0.0) {
                         UUID eid = le.getUniqueId();
-                        long tok = SHIELD_SEQ.incrementAndGet();
-                        ShieldGrant prev = ACTIVE_SHIELDS.get(eid);
+                        long tok = shieldSeq.incrementAndGet();
+                        var shieldMap = activeShields.asMap();
+                        ShieldGrant prev = shieldMap.get(eid);
                         double tracked = Math.min(next, (prev != null ? prev.granted() : 0.0) + added);
                         if (tracked <= 0.0) tracked = Math.min(next, amt);
                         ShieldGrant grant = new ShieldGrant(tok, tracked);
-                        ACTIVE_SHIELDS.put(eid, grant);
+                        shieldMap.put(eid, grant);
                         ctx.services().scheduleEntityLater(le, durTicks, () -> {
-                            if (!ACTIVE_SHIELDS.remove(eid, grant)) return;
+                            if (!shieldMap.remove(eid, grant)) return;
                             if (!le.isValid() || le.isDead()) return;
                             double cur = le.getAbsorptionAmount();
                             if (cur > 0.0) {
                                 le.setAbsorptionAmount(Math.max(0.0, cur - grant.granted()));
                             }
-                        }, () -> ACTIVE_SHIELDS.remove(eid, grant));
+                        }, () -> shieldMap.remove(eid, grant));
                     }
                     return true;
                 });

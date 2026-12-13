@@ -1,6 +1,7 @@
 package com.aether.weave.plugin.ui;
 
 import com.aether.config.paper.MessageBundle;
+import com.aether.packet.hud.HudArbitrator;
 import com.aether.text.AetherText;
 import com.aether.text.placeholder.CompiledPlaceholderTemplate;
 import com.aether.text.placeholder.ExternalPlaceholderBackend;
@@ -119,6 +120,8 @@ public final class HudCompositor implements AutoCloseable {
 
     private record BarEntry(Priority priority, long sequence, Component content, long expiresAtMs) {}
 
+    private record ActionBarFrame(Component content, Priority priority, long ttlMs) {}
+
     private static final class PlayerHudState {
         @Nullable Map<String, BarEntry> actionChannels;
         long lastOverlaySeq;
@@ -206,6 +209,7 @@ public final class HudCompositor implements AutoCloseable {
         }
     }
 
+    public static final String ARBITRATOR_CHANNEL = "weave:actionbar";
     public static final long DEFAULT_ACTIONBAR_MIN_INTERVAL_MS = 200L;
     public static final long DEFAULT_ACTIONBAR_KEEP_ALIVE_MS = 1900L;
     public static final long DEFAULT_EXTERNAL_PAUSE_MS = 2500L;
@@ -217,6 +221,7 @@ public final class HudCompositor implements AutoCloseable {
 
     private final LongSupplier clock;
     private volatile Transport transport;
+    private volatile @Nullable HudArbitrator arbitrator;
     private final AtomicLong seqGen = new AtomicLong(0L);
     private final ConcurrentHashMap<UUID, PlayerHudState> states = new ConcurrentHashMap<>();
 
@@ -238,6 +243,30 @@ public final class HudCompositor implements AutoCloseable {
     public HudCompositor(LongSupplier clock, Transport transport) {
         this.clock = Objects.requireNonNull(clock, "clock");
         this.transport = Objects.requireNonNull(transport, "transport");
+    }
+
+    /** Attaches the shared AetherLib {@link HudArbitrator} for cross-plugin ActionBar arbitration. */
+    public void attachArbitrator(@Nullable HudArbitrator arbitrator) {
+        this.arbitrator = arbitrator;
+    }
+
+    public @Nullable HudArbitrator arbitrator() {
+        return arbitrator;
+    }
+
+    public boolean isExternalHudManaged() {
+        HudArbitrator arb = this.arbitrator;
+        return arb != null && arb.isExternalHudManaged();
+    }
+
+    public static HudArbitrator.ChannelPriority mapPriority(Priority priority) {
+        return switch (priority) {
+            case IDLE -> HudArbitrator.ChannelPriority.AMBIENT;
+            case HINT, XP -> HudArbitrator.ChannelPriority.PROGRESS;
+            case TIMER -> HudArbitrator.ChannelPriority.STATUS;
+            case ALERT -> HudArbitrator.ChannelPriority.TRANSIENT;
+            case CRITICAL -> HudArbitrator.ChannelPriority.CRITICAL;
+        };
     }
 
     /** Installs a replacement packet transport (closing any previously installed non-default transport). */
@@ -314,7 +343,7 @@ public final class HudCompositor implements AutoCloseable {
         long now = clock.getAsLong();
         long expires = now + Math.max(250L, durationMs);
         PlayerHudState state = stateOf(player.getUniqueId());
-        Component toSend;
+        ActionBarFrame toSend;
         synchronized (state) {
             Map<String, BarEntry> map = state.actionChannels;
             if (map == null) {
@@ -326,7 +355,7 @@ public final class HudCompositor implements AutoCloseable {
             toSend = selectActionBarPacketLocked(player, state, now, null, null, null);
         }
         if (toSend != null) {
-            transport.sendActionBar(player, toSend);
+            deliverActionBar(player, toSend);
         }
     }
 
@@ -334,7 +363,8 @@ public final class HudCompositor implements AutoCloseable {
         PlayerHudState state = states.get(player.getUniqueId());
         if (state == null) return;
         long now = clock.getAsLong();
-        Component toSend = null;
+        ActionBarFrame toSend = null;
+        boolean explicitClear = false;
         synchronized (state) {
             Map<String, BarEntry> map = state.actionChannels;
             if (map == null || map.remove(channelId) == null) return;
@@ -347,15 +377,17 @@ public final class HudCompositor implements AutoCloseable {
                 state.resetOverlaySent();
                 state.lastOverlaySentAtMs = Long.MIN_VALUE;
                 if (wasVisible && now >= state.externalPausedUntilMs) {
-                    toSend = Component.empty();
+                    explicitClear = true;
                 }
             } else {
                 state.lastOverlayPrio = Integer.MIN_VALUE;
                 toSend = selectActionBarPacketLocked(player, state, now, null, null, null);
             }
         }
-        if (toSend != null) {
-            transport.sendActionBar(player, toSend);
+        if (explicitClear) {
+            clearArbitratedActionBar(player);
+        } else if (toSend != null) {
+            deliverActionBar(player, toSend);
         }
     }
 
@@ -459,7 +491,7 @@ public final class HudCompositor implements AutoCloseable {
         long now = clock.getAsLong();
         BossBar barToShow = null;
         BossBar barToHide = null;
-        Component actionBarToSend;
+        ActionBarFrame actionBarToSend;
         synchronized (state) {
             if (state.bossBarDirty
                     && state.pendingXpDisc != null
@@ -482,7 +514,7 @@ public final class HudCompositor implements AutoCloseable {
         Transport tx = this.transport;
         if (barToShow != null) tx.showBossBar(player, barToShow);
         if (barToHide != null) tx.hideBossBar(player, barToHide);
-        if (actionBarToSend != null) tx.sendActionBar(player, actionBarToSend);
+        if (actionBarToSend != null) deliverActionBar(player, actionBarToSend);
     }
 
     public boolean hasActiveOverlays(UUID playerId) {
@@ -496,7 +528,10 @@ public final class HudCompositor implements AutoCloseable {
     }
 
     public void clearPlayer(Player player) {
-        PlayerHudState state = states.remove(player.getUniqueId());
+        UUID pid = player.getUniqueId();
+        HudArbitrator arb = this.arbitrator;
+        if (arb != null) arb.clear(pid, ARBITRATOR_CHANNEL);
+        PlayerHudState state = states.remove(pid);
         if (state == null) return;
         BossBar bar;
         synchronized (state) {
@@ -509,7 +544,42 @@ public final class HudCompositor implements AutoCloseable {
     }
 
     public void forgetPlayer(UUID playerId) {
+        HudArbitrator arb = this.arbitrator;
+        if (arb != null) arb.clear(playerId, ARBITRATOR_CHANNEL);
         states.remove(playerId);
+    }
+
+    private void deliverActionBar(Player player, ActionBarFrame frame) {
+        HudArbitrator arb = this.arbitrator;
+        Transport tx = this.transport;
+        if (arb != null) {
+            HudArbitrator.ChannelPriority mapped = mapPriority(frame.priority());
+            if (tx == Transport.BUKKIT || (tx instanceof PacketEventsHudBridge bridge && bridge.isExternalActionBarManager())) {
+                arb.publish(player, ARBITRATOR_CHANNEL, mapped, frame.content(), frame.ttlMs());
+                return;
+            }
+            HudArbitrator.Slot active = arb.activeSlot(player.getUniqueId());
+            if (active != null
+                    && !ARBITRATOR_CHANNEL.equals(active.channelId())
+                    && active.priority().ordinal() > mapped.ordinal()) {
+                return;
+            }
+        }
+        tx.sendActionBar(player, frame.content());
+    }
+
+    private void clearArbitratedActionBar(Player player) {
+        HudArbitrator arb = this.arbitrator;
+        Transport tx = this.transport;
+        if (arb != null) {
+            arb.clear(player.getUniqueId(), ARBITRATOR_CHANNEL);
+            HudArbitrator.Slot remaining = arb.activeSlot(player.getUniqueId());
+            if (remaining != null) {
+                tx.sendActionBar(player, remaining.content());
+                return;
+            }
+        }
+        tx.sendActionBar(player, Component.empty());
     }
 
     private PlayerHudState stateOf(UUID playerId) {
@@ -613,7 +683,7 @@ public final class HudCompositor implements AutoCloseable {
         return bar;
     }
 
-    private @Nullable Component selectActionBarPacketLocked(
+    private @Nullable ActionBarFrame selectActionBarPacketLocked(
             Player player,
             PlayerHudState state,
             long nowMs,
@@ -660,7 +730,8 @@ public final class HudCompositor implements AutoCloseable {
                     return null;
                 }
                 state.lastOverlaySentAtMs = nowMs;
-                return state.lastOverlayContent != null ? state.lastOverlayContent : winner.content();
+                Component cached = state.lastOverlayContent != null ? state.lastOverlayContent : winner.content();
+                return new ActionBarFrame(cached, winner.priority(), Math.max(250L, winner.expiresAtMs() - nowMs));
             }
             if (sameContent) {
                 state.lastOverlaySeq = winner.sequence();
@@ -670,7 +741,8 @@ public final class HudCompositor implements AutoCloseable {
                     return null;
                 }
                 state.lastOverlaySentAtMs = nowMs;
-                return state.lastOverlayContent != null ? state.lastOverlayContent : winner.content();
+                Component cached = state.lastOverlayContent != null ? state.lastOverlayContent : winner.content();
+                return new ActionBarFrame(cached, winner.priority(), Math.max(250L, winner.expiresAtMs() - nowMs));
             }
             boolean escalated = winner.priority().weight > state.lastOverlayPrio;
             if (!escalated && elapsed < actionBarMinIntervalMs) {
@@ -682,7 +754,7 @@ public final class HudCompositor implements AutoCloseable {
             state.lastOverlayContent = winner.content();
             state.lastOverlaySentAtMs = nowMs;
             state.overlayPending = false;
-            return winner.content();
+            return new ActionBarFrame(winner.content(), winner.priority(), Math.max(250L, winner.expiresAtMs() - nowMs));
         }
 
         if (state.lastOverlaySeq != 0L) {
@@ -746,6 +818,7 @@ public final class HudCompositor implements AutoCloseable {
         long elapsed = state.lastIdleSentAtMs == Long.MIN_VALUE ? Long.MAX_VALUE : (nowMs - state.lastIdleSentAtMs);
         long gen = snapshot.generation();
 
+        long idleTtlMs = Math.max(actionBarKeepAliveMs + 400L, 2500L);
         if (valuesMatch
                 && state.lastIdleRendered != null
                 && state.lastIdleGeneration == gen
@@ -754,7 +827,7 @@ public final class HudCompositor implements AutoCloseable {
             if (!state.lastIdleHasPapi) {
                 if (elapsed < actionBarKeepAliveMs) return null;
                 state.lastIdleSentAtMs = nowMs;
-                return state.lastIdleRendered;
+                return new ActionBarFrame(state.lastIdleRendered, Priority.IDLE, idleTtlMs);
             }
             ExternalPlaceholderBackend backend = AetherText.externalPlaceholderBackend();
             CompiledPlaceholderTemplate papiTpl = state.lastIdlePapiTpl;
@@ -763,14 +836,14 @@ public final class HudCompositor implements AutoCloseable {
                 if (Arrays.equals(state.lastIdlePapiValues, papiValues)) {
                     if (elapsed < actionBarKeepAliveMs) return null;
                     state.lastIdleSentAtMs = nowMs;
-                    return state.lastIdleRendered;
+                    return new ActionBarFrame(state.lastIdleRendered, Priority.IDLE, idleTtlMs);
                 }
                 if (elapsed < actionBarMinIntervalMs) return null;
                 Component comp = papiTpl.renderComponentFromValues(papiValues, backend, player, player, MiniMessage.miniMessage());
                 state.lastIdlePapiValues = papiValues;
                 state.lastIdleRendered = comp;
                 state.lastIdleSentAtMs = nowMs;
-                return comp;
+                return new ActionBarFrame(comp, Priority.IDLE, idleTtlMs);
             }
         }
 
@@ -829,7 +902,7 @@ public final class HudCompositor implements AutoCloseable {
         state.lastIdlePapiValues = papiValues;
         state.lastIdleRendered = comp;
         state.lastIdleSentAtMs = nowMs;
-        return comp;
+        return new ActionBarFrame(comp, Priority.IDLE, idleTtlMs);
     }
 
     private static long quantize(double value) {
@@ -857,6 +930,7 @@ public final class HudCompositor implements AutoCloseable {
     @Override
     public void close() {
         states.clear();
+        this.arbitrator = null;
         Transport tx = this.transport;
         this.transport = Transport.BUKKIT;
         if (tx != Transport.BUKKIT) {

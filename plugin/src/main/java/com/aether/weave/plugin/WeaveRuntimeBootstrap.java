@@ -6,15 +6,15 @@ import com.aether.command.argument.SuggestionSource;
 import com.aether.command.bridge.AetherCommandBridge;
 import com.aether.config.core.ConfigManager;
 import com.aether.config.core.ResourceProvider;
-import com.aether.config.diagnostic.ConfigDiagnostics;
 import com.aether.config.diagnostic.DiagnosticEntry;
 import com.aether.config.diagnostic.DiagnosticSeverity;
-import com.aether.config.node.ConfigNode;
 import com.aether.config.paper.MessageBundle;
 import com.aether.config.yaml.YamlFormat;
-import com.aether.database.DatabaseConfig;
 import com.aether.item.CustomContentReloadBridge;
 import com.aether.kernel.ModuleContext;
+import com.aether.kernel.ReloadCoordinator;
+import com.aether.kernel.ReloadPrepared;
+import com.aether.packet.hud.HudArbitrator;
 import com.aether.protection.ProtectionService;
 import com.aether.protection.combat.CombatProtectionProbe;
 import com.aether.runtime.scheduler.AetherScheduler;
@@ -33,7 +33,6 @@ import com.aether.weave.engine.antiexploit.AntiExploitEngine;
 import com.aether.weave.engine.antiexploit.NoveltyXpTracker;
 import com.aether.weave.engine.augment.AugmentCompiler;
 import com.aether.weave.engine.compile.SchemaExporter;
-import com.aether.weave.engine.compile.UnitParser;
 import com.aether.weave.engine.compile.WeaveCompiler;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.graph.GraphCompiler;
@@ -66,6 +65,7 @@ import com.aether.weave.plugin.runtime.WeaveAdvancementSignals;
 import com.aether.weave.plugin.runtime.WeavePlayerManager;
 import com.aether.weave.plugin.runtime.XpSourceRouter;
 import com.aether.weave.plugin.runtime.primitives.BuiltinPrimitives;
+import com.aether.weave.plugin.runtime.primitives.CombatEffects;
 import com.aether.weave.plugin.runtime.triggers.BuiltinTriggerChannels;
 import com.aether.weave.plugin.sandbox.CuePlayer;
 import com.aether.weave.plugin.sandbox.HistoryRewindBuffer;
@@ -77,10 +77,9 @@ import com.aether.weave.plugin.sandbox.WorldSandboxService;
 import com.aether.weave.plugin.storage.WeaveStorage;
 import com.aether.weave.plugin.ui.HudCompositor;
 import com.aether.weave.plugin.ui.PacketEventsHudBridge;
+import com.aether.weave.plugin.ui.WeaveIconCache;
 import com.aether.weave.plugin.ui.WeaveMenuAndDialogHost;
 import com.aether.weave.plugin.ui.WeaveProjectionProvider;
-import com.aether.weave.plugin.ui.WeaveTextHelper;
-import net.kyori.adventure.bossbar.BossBar;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.HandlerList;
@@ -90,14 +89,10 @@ import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.Reader;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -109,12 +104,36 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 final class WeaveRuntimeBootstrap {
 
+    private record StagedReload(
+            WeaveRegistrySnapshot snapshot,
+            Map<WeaveKey, CompiledTree> trees,
+            PluginCompileSupport compileSupport,
+            WeaveConfigLoader.LoadedConfig config,
+            int warnings,
+            long startMs
+    ) {}
+
+    private static final class ReloadAbortException extends RuntimeException {
+        final AetherWeavePlugin.ReloadReport report;
+
+        ReloadAbortException(AetherWeavePlugin.ReloadReport report) {
+            super(report.summary());
+            this.report = report;
+        }
+    }
+
     private final AetherWeavePlugin plugin;
     final DefaultStrandRegistry strandRegistry = new DefaultStrandRegistry();
     private final BuiltinContentPack builtinPack = new BuiltinContentPack();
     private final WeaveCompiler compiler = new WeaveCompiler(strandRegistry);
     final AtomicReference<WeaveRegistrySnapshot> snapshotRef = new AtomicReference<>();
     final AtomicReference<Map<WeaveKey, CompiledTree>> treesRef = new AtomicReference<>(Map.of());
+    private final AtomicReference<StagedReload> stagedReload = new AtomicReference<>();
+    private final AtomicReference<AetherWeavePlugin.ReloadReport> lastReloadReport = new AtomicReference<>();
+    private volatile ReloadCoordinator reloadCoordinator;
+    private volatile WeaveConfigLoader.LoadedConfig bootConfig = WeaveConfigLoader.LoadedConfig.DEFAULTS;
+    CombatEffects combatEffects;
+    WeaveIconCache iconCache;
 
     ConfigManager configManager;
     volatile MessageBundle messages;
@@ -171,16 +190,20 @@ final class WeaveRuntimeBootstrap {
     }
 
     void startContent(ModuleContext ctx) {
+        this.reloadCoordinator = ctx.reloader();
         Path dataDir = plugin.getDataFolder().toPath();
         builtinPack.registerPrimitives(strandRegistry);
-        BuiltinPrimitives.registerAll(strandRegistry);
-        extractMissingDefaults(dataDir, builtinPack.defaultYamlResources());
+        this.combatEffects = ctx.track(BuiltinPrimitives.registerManaged(strandRegistry));
+        this.iconCache = ctx.track(new WeaveIconCache());
+        WeaveConfigLoader.extractMissingDefaults(
+                dataDir, builtinPack.defaultYamlResources(), this::openDefaultResource, plugin.getSLF4JLogger());
 
         this.addonLoader = ctx.track(new WeaveAddonLoader(dataDir, plugin.getClass().getClassLoader(), strandRegistry, plugin.getSLF4JLogger()));
         this.bootAddonPacks = addonLoader.reloadAddons();
 
         this.configManager = ConfigManager.builder().format(YamlFormat.create()).build();
         ResourceProvider defaultsProvider = this::openDefaultResource;
+        this.bootConfig = WeaveConfigLoader.load(dataDir.resolve("config.yml"));
 
         WeaveCompiler.CompileResult initial = compiler.compile(dataDir);
         if (!initial.isSuccess()) {
@@ -196,20 +219,21 @@ final class WeaveRuntimeBootstrap {
         compileSupportRef.set(new PluginCompileSupport(snap.runtimeRules()));
 
         this.messages = MessageBundle.builder(configManager, dataDir.resolve("lang"))
-                .defaultLocale(parseLocale(snap.settings().locale()))
+                .defaultLocale(WeaveConfigLoader.parseLocale(snap.settings().locale()))
                 .plugin(plugin)
                 .defaults(defaultsProvider, "lang/zh_CN.yml", "lang/en_US.yml")
                 .load();
 
         this.scheduler = ctx.track(new AetherScheduler(plugin));
         this.hud = ctx.track(new HudCompositor());
+        this.hud.attachArbitrator(HudArbitrator.sharedOrLocal(plugin));
         this.packetHudBridge = PacketEventsHudBridge.tryInstall(this.hud, plugin.getSLF4JLogger());
+        ctx.onReload(this::prepareContentReload);
     }
 
     void startStorage(ModuleContext ctx) throws SQLException {
         Path dataDir = plugin.getDataFolder().toPath();
-        DatabaseConfig dbConfig = readDatabaseConfig(dataDir.resolve("config.yml"));
-        this.storage = ctx.track(new WeaveStorage(dataDir, dbConfig, plugin.getSLF4JLogger()));
+        this.storage = ctx.track(new WeaveStorage(dataDir, bootConfig.database(), plugin.getSLF4JLogger()));
         this.storage.initialize();
     }
 
@@ -272,7 +296,7 @@ final class WeaveRuntimeBootstrap {
         this.cuePlayer = new CuePlayer(fxBudget, hud);
         this.antiExploit = new AntiExploitEngine.PressureDecayTracker();
         this.noveltyXp = new NoveltyXpTracker();
-        applyAntiExploitConfig(dataDir.resolve("config.yml"));
+        bootConfig.applyAntiExploit(antiExploit);
         this.tracer = new WeaveTraceRecorder(256);
         ctx.onClose(tracer::clearAll);
         this.hostServices = new HostWeaveServices(
@@ -336,10 +360,10 @@ final class WeaveRuntimeBootstrap {
             if (noveltyXp != null) noveltyXp.forgetPlayer(p.getUniqueId());
         });
         uiHost.setPreviewCastHandler(this::handlePreviewCast);
+        ctx.onReload(this::prepareRuntimeReload);
     }
 
     void startLoom(ModuleContext ctx) {
-        Path dataDir = plugin.getDataFolder().toPath();
         WeaveRegistrySnapshot snap = snapshotRef.get();
         this.castingStance = ctx.track(new CastingStanceManager(playerManager, triggerDispatcher, hud, snapshotRef::get, () -> messages));
         this.runeItems = new RuneItemService(plugin, playerManager, hud, snapshotRef::get, () -> messages);
@@ -347,11 +371,12 @@ final class WeaveRuntimeBootstrap {
         this.runeForge.setAdvancementSignals(advancementSignals);
         this.loomBlockListener = new LoomBlockListener(p -> uiHost.openLoom(p));
         uiHost.attachLoomServices(runeItems, runeForge, castingStance);
-        applyHudConfig(dataDir.resolve("config.yml"));
+        bootConfig.applyHudAndLoom(hud, packetHudBridge, castingStance, chargeMachine, loomBlockListener, runeItems, uiHost);
         ctx.registerListener(castingStance);
         ctx.registerListener(runeItems);
         ctx.registerListener(loomBlockListener);
-        this.customReloadHandle = ctx.track(CustomContentReloadBridge.attach(plugin, _ -> WeaveTextHelper.clearIconCache()));
+        this.customReloadHandle = ctx.track(CustomContentReloadBridge.attach(plugin, _ -> iconCache.clear()));
+        ctx.onReload(this::prepareLoomReload);
 
         this.placeholderHook = ctx.track(new WeavePlaceholderHook(plugin, playerManager, snapshotRef::get, castingStance, noveltyXp));
         registerCommands();
@@ -386,6 +411,39 @@ final class WeaveRuntimeBootstrap {
     }
 
     AetherWeavePlugin.ReloadReport reloadAll() {
+        ReloadCoordinator coordinator = this.reloadCoordinator;
+        if (coordinator == null) {
+            return new AetherWeavePlugin.ReloadReport(false, 0, 0, 0, 0, 1, 0L, "Reload coordinator unavailable");
+        }
+        lastReloadReport.set(null);
+        try {
+            com.aether.kernel.ReloadReport report = coordinator.reloadSync();
+            return switch (report) {
+                case com.aether.kernel.ReloadReport.AlreadyRunning _ ->
+                        new AetherWeavePlugin.ReloadReport(false, 0, 0, 0, 0, 1, 0L, "Reload already in progress");
+                case com.aether.kernel.ReloadReport.Failure f -> {
+                    if (f.cause() instanceof ReloadAbortException aborted) {
+                        yield aborted.report;
+                    }
+                    yield new AetherWeavePlugin.ReloadReport(false, 0, 0, 0, 0, 1, f.durationMillis(), f.message());
+                }
+                case com.aether.kernel.ReloadReport.Success s -> {
+                    AetherWeavePlugin.ReloadReport detailed = lastReloadReport.get();
+                    if (detailed != null) yield detailed;
+                    WeaveRegistrySnapshot cur = snapshotRef.get();
+                    yield new AetherWeavePlugin.ReloadReport(true,
+                            cur != null ? cur.disciplines().size() : 0,
+                            cur != null ? cur.skills().size() : 0,
+                            cur != null ? cur.augments().size() : 0,
+                            0, 0, s.durationMillis(), "");
+                }
+            };
+        } finally {
+            stagedReload.set(null);
+        }
+    }
+
+    private ReloadPrepared prepareContentReload() {
         long start = System.currentTimeMillis();
         Path dataDir = plugin.getDataFolder().toPath();
         if (addonLoader != null) addonLoader.reloadAddons();
@@ -396,48 +454,82 @@ final class WeaveRuntimeBootstrap {
             String firstLine = res.diagnostics().entries().stream()
                     .filter(e -> e.severity() == DiagnosticSeverity.ERROR)
                     .findFirst().map(DiagnosticEntry::format).orElse("see console");
-            return new AetherWeavePlugin.ReloadReport(false, 0, 0, 0, (int) res.diagnostics().warningCount(),
-                    (int) res.diagnostics().errorCount(), System.currentTimeMillis() - start, firstLine);
+            throw new ReloadAbortException(new AetherWeavePlugin.ReloadReport(
+                    false, 0, 0, 0, (int) res.diagnostics().warningCount(),
+                    (int) res.diagnostics().errorCount(), System.currentTimeMillis() - start, firstLine));
         }
         if (res.diagnostics().hasWarnings()) {
             plugin.getSLF4JLogger().warn("AetherWeave reload warnings:\n{}", res.diagnostics().formatAll());
         }
-
         WeaveRegistrySnapshot next = res.snapshot();
         Map<WeaveKey, CompiledTree> nextTrees = GraphCompiler.compileAll(next);
-        var nextRules = next.runtimeRules();
-        PluginCompileSupport nextSupport = new PluginCompileSupport(nextRules, cuePlayer, hostServices, () -> messages);
-        compileSupportRef.set(nextSupport);
-        treesRef.set(nextTrees);
-        snapshotRef.set(next);
-        smeltResolver.invalidate();
-        WeaveTextHelper.clearIconCache();
-        rewindBuffer.configure(nextRules.historyRewindMaxEntries(), nextRules.historyRewindMinAgoMs());
-        privateVisuals.setMaxPerViewer(nextRules.maxPrivateHighlightsPerViewer());
-        messages.setDefaultLocale(parseLocale(next.settings().locale()));
-        messages.reload();
-        applyHudConfig(dataDir.resolve("config.yml"));
-        applyAntiExploitConfig(dataDir.resolve("config.yml"));
-        advTracker.rebuildRootIndex(nextTrees);
-        if (advancementSignals != null) advancementSignals.reload();
-        managedBlocks.reloadSpecs(next);
-        syncSandboxListeners(next);
-        triggerDispatcher.rebindAll(next, nextSupport);
-        try {
-            uiHost.reload();
-        } catch (RuntimeException ex) {
-            plugin.getSLF4JLogger().warn("UI reload reported errors (previous menus preserved): {}", ex.getMessage());
-        }
-        try {
-            exportSchemas();
-        } catch (IOException ex) {
-            plugin.getSLF4JLogger().warn("Failed refreshing JSON Schemas: {}", ex.getMessage());
-        }
-        playerManager.rebuildAllOnline(next);
-        Bukkit.getPluginManager().callEvent(new WeaveEvents.ReloadEvent(
-                next.disciplines().size(), next.skills().size(), next.augments().size()));
-        return new AetherWeavePlugin.ReloadReport(true, next.disciplines().size(), next.skills().size(), next.augments().size(),
-                (int) res.diagnostics().warningCount(), 0, System.currentTimeMillis() - start, "");
+        WeaveConfigLoader.LoadedConfig nextConfig = WeaveConfigLoader.load(dataDir.resolve("config.yml"));
+        PluginCompileSupport nextSupport = new PluginCompileSupport(next.runtimeRules(), cuePlayer, hostServices, () -> messages);
+        StagedReload staged = new StagedReload(next, nextTrees, nextSupport, nextConfig, (int) res.diagnostics().warningCount(), start);
+        stagedReload.set(staged);
+        return () -> {
+            compileSupportRef.set(staged.compileSupport());
+            treesRef.set(staged.trees());
+            snapshotRef.set(staged.snapshot());
+            smeltResolver.invalidate();
+            if (iconCache != null) iconCache.clear();
+            if (combatEffects != null) combatEffects.clearActiveShields();
+            messages.setDefaultLocale(WeaveConfigLoader.parseLocale(staged.snapshot().settings().locale()));
+            messages.reload();
+        };
+    }
+
+    private ReloadPrepared prepareRuntimeReload() {
+        return () -> {
+            StagedReload staged = stagedReload.get();
+            if (staged == null) return;
+            WeaveRegistrySnapshot next = staged.snapshot();
+            var nextRules = next.runtimeRules();
+            rewindBuffer.configure(nextRules.historyRewindMaxEntries(), nextRules.historyRewindMinAgoMs());
+            privateVisuals.setMaxPerViewer(nextRules.maxPrivateHighlightsPerViewer());
+            staged.config().applyAntiExploit(antiExploit);
+            advTracker.rebuildRootIndex(staged.trees());
+            if (advancementSignals != null) advancementSignals.reload();
+            managedBlocks.reloadSpecs(next);
+            syncSandboxListeners(next);
+            triggerDispatcher.rebindAll(next, staged.compileSupport());
+            try {
+                uiHost.reload();
+            } catch (RuntimeException ex) {
+                plugin.getSLF4JLogger().warn("UI reload reported errors (previous menus preserved): {}", ex.getMessage());
+            }
+            playerManager.clearAttributeCache();
+            playerManager.rebuildAllOnline(next);
+        };
+    }
+
+    private ReloadPrepared prepareLoomReload() {
+        return new ReloadPrepared() {
+            @Override
+            public void commit() {
+                StagedReload staged = stagedReload.get();
+                if (staged == null) return;
+                staged.config().applyHudAndLoom(
+                        hud, packetHudBridge, castingStance, chargeMachine, loomBlockListener, runeItems, uiHost);
+            }
+
+            @Override
+            public void afterCommit() {
+                StagedReload staged = stagedReload.get();
+                if (staged == null) return;
+                try {
+                    exportSchemas();
+                } catch (IOException ex) {
+                    plugin.getSLF4JLogger().warn("Failed refreshing JSON Schemas: {}", ex.getMessage());
+                }
+                WeaveRegistrySnapshot next = staged.snapshot();
+                Bukkit.getPluginManager().callEvent(new WeaveEvents.ReloadEvent(
+                        next.disciplines().size(), next.skills().size(), next.augments().size()));
+                lastReloadReport.set(new AetherWeavePlugin.ReloadReport(
+                        true, next.disciplines().size(), next.skills().size(), next.augments().size(),
+                        staged.warnings(), 0, System.currentTimeMillis() - staged.startMs(), ""));
+            }
+        };
     }
 
     List<Path> exportSchemas() throws IOException {
@@ -499,143 +591,10 @@ final class WeaveRuntimeBootstrap {
         }
     }
 
-    private void applyAntiExploitConfig(Path configFile) {
-        double chunkSoftCap = 1200.0;
-        double chunkMinMult = 0.40;
-        int stationaryThreshold = 40;
-        double stationaryMult = 0.50;
-        if (Files.isRegularFile(configFile)) {
-            try (Reader r = Files.newBufferedReader(configFile, StandardCharsets.UTF_8)) {
-                ConfigNode.MapNode root = YamlFormat.create().parse("config.yml", r, new ConfigDiagnostics());
-                if (root.child("anti-exploit") instanceof ConfigNode.MapNode am) {
-                    if (am.child("chunk-soft-cap-xp") instanceof ConfigNode.ScalarNode s && s.value() instanceof Number n) chunkSoftCap = n.doubleValue();
-                    if (am.child("chunk-min-multiplier") instanceof ConfigNode.ScalarNode s && s.value() instanceof Number n) chunkMinMult = n.doubleValue();
-                    if (am.child("stationary-threshold") instanceof ConfigNode.ScalarNode s && s.value() instanceof Number n) stationaryThreshold = n.intValue();
-                    if (am.child("stationary-multiplier") instanceof ConfigNode.ScalarNode s && s.value() instanceof Number n) stationaryMult = n.doubleValue();
-                }
-            } catch (IOException ignored) {}
-        }
-        antiExploit.configure(chunkSoftCap, chunkMinMult, stationaryThreshold, stationaryMult);
-    }
-
-    private void applyHudConfig(Path configFile) {
-        if (!Files.isRegularFile(configFile)) return;
-        try (Reader r = Files.newBufferedReader(configFile, StandardCharsets.UTF_8)) {
-            ConfigNode.MapNode root = YamlFormat.create().parse("config.yml", r, new ConfigDiagnostics());
-            if (root.child("hud") instanceof ConfigNode.MapNode hm) {
-                boolean idle = !(hm.child("idle-actionbar-enabled") instanceof ConfigNode.ScalarNode s) || Boolean.parseBoolean(s.value().toString());
-                boolean bb = !(hm.child("xp-bossbar-enabled") instanceof ConfigNode.ScalarNode s) || Boolean.parseBoolean(s.value().toString());
-                long dur = hm.child("xp-bossbar-duration-ticks") instanceof ConfigNode.ScalarNode s && s.value() instanceof Number n ? n.longValue() : 60L;
-                long hideAfterMs = hm.child("idle-hide-when-full-after") instanceof ConfigNode.ScalarNode s ? UnitParser.parseMillis(s.value(), 3000L) : 3000L;
-                String rawOverlay = hm.child("xp-bossbar-overlay") instanceof ConfigNode.ScalarNode s && s.value() != null ? s.value().toString() : null;
-                BossBar.Overlay overlay = HudCompositor.parseOverlay(rawOverlay);
-                long abMinMs = hm.child("actionbar-min-interval") instanceof ConfigNode.ScalarNode s
-                        ? UnitParser.parseMillis(s.value(), HudCompositor.DEFAULT_ACTIONBAR_MIN_INTERVAL_MS)
-                        : HudCompositor.DEFAULT_ACTIONBAR_MIN_INTERVAL_MS;
-                long abKeepAliveMs = hm.child("actionbar-keep-alive") instanceof ConfigNode.ScalarNode s
-                        ? UnitParser.parseMillis(s.value(), HudCompositor.DEFAULT_ACTIONBAR_KEEP_ALIVE_MS)
-                        : HudCompositor.DEFAULT_ACTIONBAR_KEEP_ALIVE_MS;
-                long abExternalPauseMs = hm.child("actionbar-external-pause") instanceof ConfigNode.ScalarNode s
-                        ? UnitParser.parseMillis(s.value(), HudCompositor.DEFAULT_EXTERNAL_PAUSE_MS)
-                        : HudCompositor.DEFAULT_EXTERNAL_PAUSE_MS;
-                long bbMinMs = hm.child("xp-bossbar-min-interval") instanceof ConfigNode.ScalarNode s
-                        ? UnitParser.parseMillis(s.value(), HudCompositor.DEFAULT_BOSSBAR_MIN_INTERVAL_MS)
-                        : HudCompositor.DEFAULT_BOSSBAR_MIN_INTERVAL_MS;
-                long titleDedupMs = hm.child("title-dedup-window") instanceof ConfigNode.ScalarNode s
-                        ? UnitParser.parseMillis(s.value(), HudCompositor.DEFAULT_TITLE_DEDUP_WINDOW_MS)
-                        : HudCompositor.DEFAULT_TITLE_DEDUP_WINDOW_MS;
-                String extMgrRaw = hm.child("external-actionbar-manager") instanceof ConfigNode.ScalarNode s && s.value() != null
-                        ? s.value().toString().trim().toLowerCase(Locale.ROOT) : "auto";
-                boolean externalManaged = switch (extMgrRaw) {
-                    case "force", "true", "on" -> true;
-                    case "off", "false", "none" -> false;
-                    default -> Bukkit.getPluginManager().isPluginEnabled("CustomNameplates")
-                            || Bukkit.getPluginManager().isPluginEnabled("BetterHud");
-                };
-                if (packetHudBridge != null) packetHudBridge.setExternalActionBarManager(externalManaged);
-                hud.configure(!externalManaged && idle, bb, dur, hideAfterMs, overlay, abMinMs, abKeepAliveMs,
-                        externalManaged ? 0L : abExternalPauseMs, bbMinMs, titleDedupMs);
-                if (castingStance != null) {
-                    String stanceDisp = hm.child("stance-display") instanceof ConfigNode.ScalarNode s && s.value() != null
-                            ? s.value().toString() : (externalManaged ? "bossbar" : "actionbar");
-                    castingStance.setDisplayMode(CastingStanceManager.StanceDisplayMode.parse(stanceDisp));
-                }
-                if (chargeMachine != null && hm.child("charge-bar") instanceof ConfigNode.MapNode cb) {
-                    int len = cb.child("length") instanceof ConfigNode.ScalarNode s && s.value() instanceof Number n ? n.intValue() : 10;
-                    String filled = cb.child("filled-char") instanceof ConfigNode.ScalarNode s && s.value() != null ? s.value().toString() : "█";
-                    String empty = cb.child("empty-char") instanceof ConfigNode.ScalarNode s && s.value() != null ? s.value().toString() : "░";
-                    String fColor = cb.child("filled-color") instanceof ConfigNode.ScalarNode s && s.value() != null ? s.value().toString() : "<#fbbf24>";
-                    String eColor = cb.child("empty-color") instanceof ConfigNode.ScalarNode s && s.value() != null ? s.value().toString() : "<#334155>";
-                    chargeMachine.configureBar(len, filled, empty, fColor, eColor);
-                }
-            }
-            if (root.child("loom") instanceof ConfigNode.MapNode lm) {
-                if (loomBlockListener != null && lm.child("blocks") instanceof ConfigNode.ListNode bl) {
-                    loomBlockListener.configureBlocks(bl.elements().stream()
-                            .map(n -> n.rawValue() != null ? n.rawValue().toString() : "").toList());
-                }
-                if (runeItems != null && lm.child("dust-item") instanceof ConfigNode.ScalarNode ds && ds.value() != null) {
-                    runeItems.setDustCustomItemId(ds.value().toString());
-                }
-                if (uiHost != null && lm.child("cell-icons") instanceof ConfigNode.MapNode ci) {
-                    uiHost.configureLoomCellIcons(
-                            ci.child("locked") instanceof ConfigNode.ScalarNode s && s.value() != null ? s.value().toString() : null,
-                            ci.child("empty") instanceof ConfigNode.ScalarNode s && s.value() != null ? s.value().toString() : null,
-                            ci.child("energized") instanceof ConfigNode.ScalarNode s && s.value() != null ? s.value().toString() : null,
-                            ci.child("hub") instanceof ConfigNode.ScalarNode s && s.value() != null ? s.value().toString() : null,
-                            ci.child("overload") instanceof ConfigNode.ScalarNode s && s.value() != null ? s.value().toString() : null,
-                            ci.child("preview") instanceof ConfigNode.ScalarNode s && s.value() != null ? s.value().toString() : null
-                    );
-                }
-            }
-        } catch (IOException ignored) {}
-    }
-
-    private static DatabaseConfig readDatabaseConfig(Path configFile) {
-        DatabaseConfig base = DatabaseConfig.sqlite("data/storage.db", "weave_");
-        if (!Files.isRegularFile(configFile)) return base;
-        try (Reader r = Files.newBufferedReader(configFile, StandardCharsets.UTF_8)) {
-            ConfigNode.MapNode root = YamlFormat.create().parse("config.yml", r, new ConfigDiagnostics());
-            if (!(root.child("database") instanceof ConfigNode.MapNode dm)) return base;
-            String type = dm.child("type") instanceof ConfigNode.ScalarNode s ? s.value().toString() : "SQLITE";
-            String file = dm.child("file") instanceof ConfigNode.ScalarNode s ? s.value().toString() : "data/storage.db";
-            String host = dm.child("host") instanceof ConfigNode.ScalarNode s ? s.value().toString() : "127.0.0.1";
-            int port = dm.child("port") instanceof ConfigNode.ScalarNode s && s.value() instanceof Number n ? n.intValue() : 3306;
-            String database = dm.child("database") instanceof ConfigNode.ScalarNode s ? s.value().toString() : "aetherweave";
-            String user = dm.child("username") instanceof ConfigNode.ScalarNode s ? s.value().toString() : "root";
-            String pass = dm.child("password") instanceof ConfigNode.ScalarNode s ? s.value().toString() : "";
-            String prefix = dm.child("table-prefix") instanceof ConfigNode.ScalarNode s ? s.value().toString() : "weave_";
-            int pool = dm.child("max-pool-size") instanceof ConfigNode.ScalarNode s && s.value() instanceof Number n ? n.intValue() : 8;
-            return new DatabaseConfig(type, file, host, port, database, user, pass, prefix, false, true, pool, 600);
-        } catch (IOException ex) {
-            return base;
-        }
-    }
-
-    private void extractMissingDefaults(Path dataDir, List<String> resources) {
-        for (String rel : resources) {
-            Path target = dataDir.resolve(rel);
-            if (Files.exists(target)) continue;
-            try (InputStream in = openDefaultResource(rel)) {
-                if (in == null) continue;
-                Files.createDirectories(target.getParent());
-                Files.copy(in, target);
-            } catch (IOException ex) {
-                plugin.getSLF4JLogger().warn("Failed to extract default resource '{}': {}", rel, ex.getMessage());
-            }
-        }
-    }
-
     private @Nullable InputStream openDefaultResource(String relPath) {
         String clean = relPath.startsWith("/") ? relPath.substring(1) : relPath;
         if (!clean.startsWith("defaults/")) clean = "defaults/" + clean;
         return plugin.getClass().getClassLoader().getResourceAsStream(clean);
-    }
-
-    private static Locale parseLocale(String raw) {
-        if (raw == null || raw.isBlank()) return Locale.SIMPLIFIED_CHINESE;
-        String[] parts = raw.replace('-', '_').split("_");
-        return parts.length >= 2 ? Locale.of(parts[0], parts[1]) : Locale.of(parts[0]);
     }
 
     private void handlePreviewCast(WeaveMenuAndDialogHost.PreviewCastRequest req) {

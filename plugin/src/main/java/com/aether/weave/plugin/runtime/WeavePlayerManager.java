@@ -1191,6 +1191,10 @@ public final class WeavePlayerManager implements Listener, AutoCloseable {
         }
     }
 
+    public void clearAttributeCache() {
+        attributeSync.clearAttributeCache();
+    }
+
     @Override
     public void close() {
         pulseCoordinator.close();
@@ -1205,6 +1209,7 @@ public final class WeavePlayerManager implements Listener, AutoCloseable {
         }
         flushAllShutdown();
         sessions.clear();
+        attributeSync.close();
         txGate.close();
     }
 }

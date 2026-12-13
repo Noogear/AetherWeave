@@ -62,12 +62,12 @@ public final class WeaveMenuAndDialogHost implements AutoCloseable {
 
     public record PreviewCastRequest(Player player, SkillDefinition skill, int level, List<AugmentDefinition> augments) {}
 
-    private static final ContextKey<WeaveKey> KEY_DISCIPLINE = ContextKey.of("weave:discipline", WeaveKey.class);
-    private static final ContextKey<WeaveKey> KEY_SKILL = ContextKey.of("weave:skill", WeaveKey.class);
-    private static final ContextKey<String> KEY_LOADOUT = ContextKey.of("weave:loadout", String.class);
-    private static final ContextKey<String> KEY_BIND_SLOT = ContextKey.of("weave:bind-slot", String.class);
-    private static final ContextKey<GridPos> KEY_LOOM_POS = ContextKey.of("weave:loom-pos", GridPos.class);
-    private static final ContextKey<WeaveKey> KEY_RECIPE = ContextKey.of("weave:recipe", WeaveKey.class);
+    static final ContextKey<WeaveKey> KEY_DISCIPLINE = ContextKey.of("weave:discipline", WeaveKey.class);
+    static final ContextKey<WeaveKey> KEY_SKILL = ContextKey.of("weave:skill", WeaveKey.class);
+    static final ContextKey<String> KEY_LOADOUT = ContextKey.of("weave:loadout", String.class);
+    static final ContextKey<String> KEY_BIND_SLOT = ContextKey.of("weave:bind-slot", String.class);
+    static final ContextKey<GridPos> KEY_LOOM_POS = ContextKey.of("weave:loom-pos", GridPos.class);
+    static final ContextKey<WeaveKey> KEY_RECIPE = ContextKey.of("weave:recipe", WeaveKey.class);
 
     private final Plugin plugin;
     private final Logger logger;
@@ -80,6 +80,8 @@ public final class WeaveMenuAndDialogHost implements AutoCloseable {
     private final java.util.concurrent.ConcurrentHashMap<UUID, GridPos> inspectedRunePos = new java.util.concurrent.ConcurrentHashMap<>();
     private final DeclarativeMenuHost menuHost;
     private final DeclarativeDialogHost dialogHost;
+    private final WeaveMenuSourceRegistrar sourceRegistrar;
+    private final WeaveDialogActionRegistrar dialogActionRegistrar;
     private final WeaveDialogViews.HostCallbacks dialogCallbacks;
     private volatile @Nullable Consumer<PreviewCastRequest> previewCastHandler;
     private volatile @Nullable RuneItemService runeItems;
@@ -121,6 +123,8 @@ public final class WeaveMenuAndDialogHost implements AutoCloseable {
             }
         };
 
+        this.sourceRegistrar = new WeaveMenuSourceRegistrar(this, players, snapshotSupplier, treesSupplier, messagesSupplier);
+        this.dialogActionRegistrar = new WeaveDialogActionRegistrar(this, players, advTracker, snapshotSupplier, messagesSupplier);
         this.menuHost = DeclarativeMenuHost.builder(plugin)
                 .setupSparrowUi()
                 .messages(messages, messages::resolveLocale)
@@ -130,11 +134,11 @@ public final class WeaveMenuAndDialogHost implements AutoCloseable {
                         resourceProvider,
                         List.of("menus/hub.yml", "menus/tree.yml", "menus/loadouts.yml", "menus/bindings.yml", "menus/loom.yml", "menus/forge.yml")
                 )
-                .install(this::registerMenuSources, this::registerMenuActions)
+                .install(this.sourceRegistrar::registerAll, this::registerMenuActions)
                 .buildAndLoad();
 
         this.dialogHost = DialogModule.host(plugin, dataDir.resolve("dialogs"), messages);
-        registerDialogActions();
+        this.dialogActionRegistrar.registerAll(this.dialogHost.registry());
         ConfigDiagnostics dDiag = this.dialogHost.reload();
         if (dDiag.hasErrors()) {
             logger.warn("Dialog diagnostics on startup:\n{}", dDiag.formatAll());
@@ -147,6 +151,24 @@ public final class WeaveMenuAndDialogHost implements AutoCloseable {
         inspectedRunePos.remove(playerId);
     }
     public void setPreviewCastHandler(@Nullable Consumer<PreviewCastRequest> handler) { this.previewCastHandler = handler; }
+
+    @Nullable Consumer<PreviewCastRequest> previewCastHandler() { return previewCastHandler; }
+    @Nullable RuneItemService runeItems() { return runeItems; }
+    @Nullable RuneForgeService runeForge() { return runeForge; }
+    com.aether.gui.menu.KeyedAetherSignal<UUID, Long> viewerSignal() { return viewerRevision.signal(); }
+    @Nullable GridPos inspectedRunePos(UUID playerId) { return inspectedRunePos.get(playerId); }
+    void removeInspectedRunePos(UUID playerId, GridPos pos) { inspectedRunePos.remove(playerId, pos); }
+    ItemStack buildLockedIcon() { return buildCellIcon(iconLocked, Material.GRAY_STAINED_GLASS_PANE); }
+    ItemStack buildEmptyCellIcon(CellKind kind, boolean inFocusRange, boolean energized) {
+        if (inFocusRange) return buildCellIcon(iconPreview, Material.LIME_STAINED_GLASS_PANE);
+        return switch (kind) {
+            case HUB -> buildCellIcon(iconHub, Material.CYAN_STAINED_GLASS_PANE);
+            case OVERLOAD -> buildCellIcon(iconOverload, Material.ORANGE_STAINED_GLASS_PANE);
+            case NORMAL -> energized
+                    ? buildCellIcon(iconEnergized, Material.WHITE_STAINED_GLASS_PANE)
+                    : buildCellIcon(iconEmpty, Material.LIGHT_GRAY_STAINED_GLASS_PANE);
+        };
+    }
 
     public void attachLoomServices(RuneItemService runeItems, RuneForgeService runeForge, CastingStanceManager castingStance) {
         this.runeItems = runeItems;
@@ -349,472 +371,6 @@ public final class WeaveMenuAndDialogHost implements AutoCloseable {
         WeaveDialogViews.openPreview(dialogHost, snap, messagesSupplier.get(), players, player, skill, level, augmentIds, previewCastHandler);
     }
 
-    private void registerMenuSources(MenuRegistry registry) {
-        registry.registerDataSource("weave:disciplines", MenuDataSource.ofViewerSignal(
-                viewerRevision.signal(),
-                (_, _) -> {
-                    WeaveRegistrySnapshot snap = snapshotSupplier.get();
-                    return snap == null ? List.<DisciplineDefinition>of()
-                            : snap.sortedDisciplines().stream().filter(DisciplineDefinition::enabled).toList();
-                },
-                (viewer, parent, disc) -> {
-                    MessageBundle msgs = messagesSupplier.get();
-                    Locale loc = msgs.resolveLocale(viewer);
-                    WeaveRegistrySnapshot snap = snapshotSupplier.get();
-                    var s = players.session(viewer.getUniqueId());
-                    DisciplineProgress dp = s != null ? s.state().disciplines().get(disc.id()) : null;
-                    int lv = dp != null ? dp.level() : 1;
-                    int pts = dp != null ? dp.spendablePoints() : 0;
-                    double xp = dp != null ? dp.xp() : 0.0;
-                    double req = LearningTransactionEngine.xpRequiredForLevel(disc.xpFormula(), lv);
-                    List<SkillDefinition> inDisc = snap != null ? snap.skillsInDiscipline(disc.id()) : List.of();
-                    int learnedCount = 0;
-                    if (s != null) {
-                        PlayerWeaveView view = s.state().toView();
-                        for (SkillDefinition sk : inDisc) {
-                            if (view.effectiveLevel(sk.id()) > 0) learnedCount++;
-                        }
-                    }
-                    String brief = disc.display().effectiveLore(true).isEmpty()
-                            ? "" : WeaveTextHelper.resolveMarkup(msgs, loc, disc.display().effectiveLore(true).getFirst());
-                    return EntryData.builder(parent)
-                            .prototype(WeaveTextHelper.buildBukkitIcon(disc.display(), viewer))
-                            .attr(KEY_DISCIPLINE, disc.id())
-                            .parsedVar("name", WeaveTextHelper.resolveMarkup(msgs, loc, disc.display().name()))
-                            .parsedVar("brief", brief)
-                            .var("level", lv)
-                            .var("points", pts)
-                            .var("learned", learnedCount)
-                            .var("total", inDisc.size())
-                            .var("xp", WeaveTextHelper.fmt(xp))
-                            .var("xp_req", WeaveTextHelper.fmt(req))
-                            .build();
-                }
-        ));
-
-        registry.registerDataSource("weave:tree-skills", MenuDataSource.ofViewerSignal(
-                viewerRevision.signal(),
-                (_, session) -> {
-                    WeaveKey discId = session.get(KEY_DISCIPLINE);
-                    CompiledTree tree = discId != null ? treesSupplier.get().get(discId) : null;
-                    if (tree == null) return List.<CompiledNode>of();
-                    List<CompiledNode> list = new ArrayList<>(tree.skillNodes().values());
-                    list.sort(Comparator.comparingInt(CompiledNode::depth).thenComparingDouble(CompiledNode::y));
-                    return list;
-                },
-                (viewer, parent, node) -> {
-                    SkillDefinition skill = node.skill();
-                    WeaveRegistrySnapshot snap = snapshotSupplier.get();
-                    MessageBundle msgs = messagesSupplier.get();
-                    Locale loc = msgs.resolveLocale(viewer);
-                    var s = players.session(viewer.getUniqueId());
-                    PlayerWeaveView view = s != null ? s.state().toView() : null;
-                    SkillProgress sp = view != null ? view.skills().get(skill.id()) : null;
-                    int lv = view != null ? view.effectiveLevel(skill.id()) : 0;
-                    int max = skill.progression().maxLevel();
-                    boolean learned = sp != null && sp.learnedLevel() > 0;
-                    boolean equipped = !learned || sp.equipped();
-                    DisciplineDefinition disc = snap != null ? snap.discipline(skill.disciplineId()) : null;
-                    BudgetMode mode = (disc != null && snap != null)
-                            ? disc.effectiveBudgetMode(snap.settings().defaultBudgetMode())
-                            : BudgetMode.SKILL_POINTS;
-                    int maxSockets = (learned && snap != null)
-                            ? LearningTransactionEngine.maxSocketsFor(snap, s.state(), skill, sp.learnedLevel()) : 0;
-                    List<AugmentDefinition> socketed = (sp != null && snap != null)
-                            ? LearningTransactionEngine.resolveSocketedAugments(snap, sp.socketedAugments()) : List.of();
-                    boolean discount = s != null && snap != null && players.hasAugmentDiscount(snap, s.state());
-                    DisciplineProgress dp = view != null ? view.disciplines().get(skill.disciplineId()) : null;
-                    int discLv = dp != null ? dp.level() : 1;
-                    int masterLv = view != null ? view.masterLevel() : 1;
-
-                    List<String> cardLines = snap != null
-                            ? SkillCardFormatter.formatTreeCard(snap, msgs, loc, view, node, mode, maxSockets, socketed, discount)
-                            : WeaveTextHelper.renderSkillLoreLines(msgs, loc, skill, lv, true, discLv, masterLv);
-                    String status = SkillCardFormatter.statusPill(msgs, loc, view, node, skill, lv, max, equipped);
-                    int nextCost = lv < max ? LearningTransactionEngine.pointCostForLevel(skill, lv + 1) : 0;
-                    int capCost = LearningTransactionEngine.skillCapacityCost(skill, Math.max(1, lv));
-
-                    var icon = WeaveTextHelper.buildBukkitIcon(skill.display(), viewer);
-                    if (lv > 0) icon.editMeta(m -> m.setEnchantmentGlintOverride(true));
-                    return EntryData.builder(parent)
-                            .prototype(icon)
-                            .attr(KEY_SKILL, skill.id())
-                            .parsedVar("name", WeaveTextHelper.resolveMarkup(msgs, loc, skill.display().name()))
-                            .parsedVar("level_pips", SkillCardFormatter.levelIndicator(lv, max))
-                            .var("level", lv)
-                            .var("max", max)
-                            .parsedVar("status", status)
-                            .parsedVar("card_lore", String.join("\n", cardLines))
-                            .parsedVar("vars_lore", String.join("\n", WeaveTextHelper.renderSkillLoreLines(msgs, loc, skill, lv, true, discLv, masterLv)))
-                            .var("cost_points", nextCost)
-                            .var("cap_cost", capCost)
-                            .build();
-                }
-        ));
-
-        registry.registerDataSource("weave:loadouts", MenuDataSource.ofViewerSignal(
-                viewerRevision.signal(),
-                (viewer, _) -> {
-                    var s = players.session(viewer.getUniqueId());
-                    return s != null ? List.copyOf(s.state().loadouts().values()) : List.<LoadoutSpec>of();
-                },
-                (viewer, parent, loadout) -> {
-                    MessageBundle msgs = messagesSupplier.get();
-                    Locale loc = msgs.resolveLocale(viewer);
-                    var s = players.session(viewer.getUniqueId());
-                    boolean active = s != null && loadout.loadoutId().equals(s.state().activeLoadout());
-                    String badge = active ? msg(msgs, loc, "ui.loadouts.active-badge", "<#4ade80>[Active]</#4ade80>") : "";
-                    return EntryData.builder(parent)
-                            .attr(KEY_LOADOUT, loadout.loadoutId())
-                            .var("name", loadout.name())
-                            .parsedVar("active_badge", badge)
-                            .var("count", loadout.equippedSkills().size())
-                            .build();
-                }
-        ));
-
-        registry.registerDataSource("weave:bindings", MenuDataSource.ofViewerSignal(
-                viewerRevision.signal(),
-                (_, _) -> {
-                    WeaveRegistrySnapshot snap = snapshotSupplier.get();
-                    return snap != null ? snap.runtimeRules().bindSlots() : WeaveRegistrySnapshot.RuntimeRules.DEFAULTS.bindSlots();
-                },
-                (viewer, parent, slot) -> {
-                    MessageBundle msgs = messagesSupplier.get();
-                    Locale loc = msgs.resolveLocale(viewer);
-                    var s = players.session(viewer.getUniqueId());
-                    WeaveRegistrySnapshot snap = snapshotSupplier.get();
-                    WeaveKey bound = null;
-                    if (s != null) {
-                        LoadoutSpec active = s.state().loadouts().get(s.state().activeLoadout());
-                        if (active != null) bound = active.slotBindings().get(slot);
-                    }
-                    SkillDefinition sd = (bound != null && snap != null) ? snap.skill(bound) : null;
-                    String boundName = sd != null
-                            ? WeaveTextHelper.resolveMarkup(msgs, loc, sd.display().name())
-                            : msg(msgs, loc, "ui.bindings.unbound", "<#64748b>Unbound</#64748b>");
-                    return EntryData.builder(parent)
-                            .attr(KEY_BIND_SLOT, slot)
-                            .var("slot", slot)
-                            .parsedVar("bound_name", boundName)
-                            .build();
-                }
-        ));
-
-        registry.registerDataSource("weave:loom-grid", MenuDataSource.ofViewerSignal(
-                viewerRevision.signal(),
-                (_, _) -> {
-                    List<GridPos> cells = new ArrayList<>(LoomModels.GRID_CELL_COUNT);
-                    for (int r = 0; r < LoomModels.GRID_ROWS; r++) {
-                        for (int c = 0; c < LoomModels.GRID_COLS; c++) {
-                            cells.add(new GridPos(r, c));
-                        }
-                    }
-                    return cells;
-                },
-                (viewer, parent, pos) -> buildLoomCellEntry(viewer, parent, pos)
-        ));
-
-        registry.registerDataSource("weave:forge-recipes", MenuDataSource.ofViewerSignal(
-                viewerRevision.signal(),
-                (_, _) -> {
-                    WeaveRegistrySnapshot snap = snapshotSupplier.get();
-                    return snap == null ? List.<RuneRecipeSpec>of() : List.copyOf(snap.recipes().values());
-                },
-                (viewer, parent, recipe) -> buildForgeRecipeEntry(viewer, parent, recipe)
-        ));
-    }
-
-    private EntryData buildLoomCellEntry(Player viewer, MenuSession parent, GridPos pos) {
-        var s = players.session(viewer.getUniqueId());
-        WeaveRegistrySnapshot snap = snapshotSupplier.get();
-        if (s == null || snap == null) {
-            return EntryData.builder(parent).attr(KEY_LOOM_POS, pos).var("name", " ").var("lore", "").build();
-        }
-        MessageBundle msgs = messagesSupplier.get();
-        Locale loc = msgs.resolveLocale(viewer);
-        int masterLv = s.state().masterLevel();
-        LoomBoardSpec board = s.state().activeLoomBoard();
-        var compiled = LoomGridCompiler.compile(snap, s.state().toView(), board, false);
-        LoomPlacement placed = board.placements().get(pos);
-
-        // Resolve optional focused Rune preview (Shift+Left-Click on any placed Rune)
-        GridPos focusPos = inspectedRunePos.get(viewer.getUniqueId());
-        LoomGridCompiler.ResolvedRune focusRune = focusPos != null ? compiled.runesByPos().get(focusPos) : null;
-        if (focusPos != null && focusRune == null) {
-            inspectedRunePos.remove(viewer.getUniqueId(), focusPos);
-            focusPos = null;
-        }
-        boolean inFocusRange = focusRune != null && focusRune.coveredCells().contains(pos);
-
-        // Collect all placed Runes whose spatial topology covers this cell (always-on energize highlight)
-        List<LoomGridCompiler.ResolvedRune> coveringRunes = new ArrayList<>();
-        for (var rr : compiled.runesByPos().values()) {
-            if (rr.coveredCells().contains(pos)) coveringRunes.add(rr);
-        }
-
-        if (!pos.isUnlocked(masterLv)) {
-            return EntryData.builder(parent)
-                    .prototype(buildCellIcon(iconLocked, Material.GRAY_STAINED_GLASS_PANE))
-                    .attr(KEY_LOOM_POS, pos)
-                    .parsedVar("name", msg(msgs, loc, "ui.loom.cell-locked-name", "<#64748b>🔒 Locked ({row},{col})</#64748b>")
-                            .replace("{row}", String.valueOf(pos.row())).replace("{col}", String.valueOf(pos.col())))
-                    .parsedVar("lore", msg(msgs, loc, "ui.loom.cell-locked-lore", "<#94a3b8>Unlocks at Master Lv.{level}</#94a3b8>")
-                            .replace("{level}", String.valueOf(pos.unlockMasterLevel())))
-                    .build();
-        }
-        if (placed == null) {
-            CellKind kind = pos.cellKind();
-            boolean energized = !coveringRunes.isEmpty();
-            ItemStack emptyStack;
-            boolean glint = false;
-            if (inFocusRange) {
-                emptyStack = buildCellIcon(iconPreview, Material.LIME_STAINED_GLASS_PANE);
-                glint = true;
-            } else if (energized) {
-                emptyStack = switch (kind) {
-                    case HUB -> buildCellIcon(iconHub, Material.CYAN_STAINED_GLASS_PANE);
-                    case OVERLOAD -> buildCellIcon(iconOverload, Material.ORANGE_STAINED_GLASS_PANE);
-                    case NORMAL -> buildCellIcon(iconEnergized, Material.WHITE_STAINED_GLASS_PANE);
-                };
-                glint = kind != CellKind.NORMAL;
-            } else {
-                emptyStack = switch (kind) {
-                    case HUB -> buildCellIcon(iconHub, Material.CYAN_STAINED_GLASS_PANE);
-                    case OVERLOAD -> buildCellIcon(iconOverload, Material.ORANGE_STAINED_GLASS_PANE);
-                    case NORMAL -> buildCellIcon(iconEmpty, Material.LIGHT_GRAY_STAINED_GLASS_PANE);
-                };
-            }
-            String baseTitle = switch (kind) {
-                case HUB -> msg(msgs, loc, "ui.loom.cell-hub-name", "<#22d3ee>★ Hub Cell</#22d3ee>");
-                case OVERLOAD -> msg(msgs, loc, "ui.loom.cell-overload-name", "<#f97316>✦ Overload Cell</#f97316>");
-                case NORMAL -> energized
-                        ? msg(msgs, loc, "ui.loom.cell-energized-name", "<#e2e8f0>◇ Energized Slot</#e2e8f0>")
-                        : msg(msgs, loc, "ui.loom.cell-empty-name", "<#94a3b8>□ Empty Cell</#94a3b8>");
-            };
-            String title = inFocusRange
-                    ? msg(msgs, loc, "ui.loom.cell-preview-prefix", "<#4ade80>▣ [Preview]</#4ade80> {title}").replace("{title}", baseTitle)
-                    : (energized
-                            ? msg(msgs, loc, "ui.loom.cell-energized-suffix", "{title} <#38bdf8>⚡</#38bdf8>").replace("{title}", baseTitle)
-                            : baseTitle);
-
-            List<String> emptyLines = new ArrayList<>();
-            if (inFocusRange) {
-                String fName = WeaveTextHelper.resolveMarkup(msgs, loc, focusRune.rawDef().display().name());
-                emptyLines.add(msg(msgs, loc, "ui.loom.cell-preview-banner", "<#4ade80>✦ Inside [{rune}] reach!</#4ade80>").replace("{rune}", fName));
-                emptyLines.add(msg(msgs, loc, "ui.loom.cell-preview-hint", "<#cbd5e1>Place a compatible Form here</#cbd5e1>"));
-            } else if (energized) {
-                emptyLines.add(msg(msgs, loc, "ui.loom.cell-energized-header", "<#38bdf8>⚡ Energized by:</#38bdf8>"));
-                String itemTpl = msg(msgs, loc, "ui.loom.cell-energized-item", "  <#e2e8f0>• {name} <#fbbf24>Lv.{rank}</#fbbf24></#e2e8f0>");
-                for (var rr : coveringRunes) {
-                    emptyLines.add(itemTpl
-                            .replace("{name}", WeaveTextHelper.resolveMarkup(msgs, loc, rr.rawDef().display().name()))
-                            .replace("{rank}", String.valueOf(rr.rank())));
-                }
-            }
-            if (kind == CellKind.HUB) {
-                emptyLines.add(msg(msgs, loc, "ui.loom.cell-hub-desc", "<#bae6fd>Hub Anchor: Rune reach +1</#bae6fd>"));
-            } else if (kind == CellKind.OVERLOAD) {
-                emptyLines.add(msg(msgs, loc, "ui.loom.cell-overload-desc", "<#fed7aa>Overload Corner: +20% power (+1 load)</#fed7aa>"));
-            } else if (!energized && !inFocusRange) {
-                emptyLines.add(msg(msgs, loc, "ui.loom.cell-normal-desc", "<#cbd5e1>Place Forms and Runes adjacent</#cbd5e1>"));
-            }
-            emptyLines.add(msg(msgs, loc, "ui.loom.cell-empty-action", "<#4ade80>▶ Left-click to place</#4ade80>"));
-
-            if (glint) emptyStack.editMeta(m -> m.setEnchantmentGlintOverride(true));
-            return EntryData.builder(parent).prototype(emptyStack).attr(KEY_LOOM_POS, pos)
-                    .parsedVar("name", title).parsedVar("lore", String.join("\n", emptyLines)).build();
-        }
-
-        List<String> lines = new ArrayList<>();
-        ItemStack icon;
-        String name;
-        if (placed.kind() == TileKind.FORM) {
-            SkillDefinition sd = snap.skill(placed.tileId());
-            var rf = compiled.formsByPos().get(pos);
-            icon = sd != null ? WeaveTextHelper.buildBukkitIcon(sd.display(), viewer) : new ItemStack(Material.BOOK);
-            icon.editMeta(m -> m.setEnchantmentGlintOverride(true));
-            String rawName = sd != null ? WeaveTextHelper.resolveMarkup(msgs, loc, sd.display().name()) : placed.tileId().asString();
-            if (inFocusRange && sd != null) {
-                String fName = WeaveTextHelper.resolveMarkup(msgs, loc, focusRune.rawDef().display().name());
-                boolean activeFromFocus = rf != null && rf.appliedRunes().stream().anyMatch(lr -> lr.sourcePos().equals(focusRune.pos()));
-                boolean compat = AugmentCompiler.checkCompatible(sd, focusRune.rawDef(), List.of()).compatible();
-                if (activeFromFocus) {
-                    name = msg(msgs, loc, "ui.loom.form-focus-active-name", "<#4ade80>✔</#4ade80> {name}").replace("{name}", rawName);
-                    lines.add(msg(msgs, loc, "ui.loom.form-focus-active-line", "<#4ade80>✔ Empowered by [{rune}]!</#4ade80>").replace("{rune}", fName));
-                } else if (compat) {
-                    name = msg(msgs, loc, "ui.loom.form-focus-superseded-name", "<#fbbf24>⚠</#fbbf24> {name}").replace("{name}", rawName);
-                    lines.add(msg(msgs, loc, "ui.loom.form-focus-superseded-line", "<#fbbf24>⚠ Superseded by higher-rank same-group Rune</#fbbf24>"));
-                } else {
-                    name = msg(msgs, loc, "ui.loom.form-focus-incompat-name", "<#f87171>✖</#f87171> {name}").replace("{name}", rawName);
-                    lines.add(msg(msgs, loc, "ui.loom.form-focus-incompat-line", "<#f87171>✖ In [{rune}] range, incompatible tags</#f87171>").replace("{rune}", fName));
-                }
-            } else {
-                name = rawName;
-            }
-            if (rf != null) {
-                String ovBadge = rf.overloaded() ? msg(msgs, loc, "ui.loom.overload-badge", " <#f97316>[Overload +20%]</#f97316>") : "";
-                lines.add(msg(msgs, loc, "ui.loom.form-stats-line", "<#94a3b8>Lv.{level} · Load {load}{overload}</#94a3b8>")
-                        .replace("{level}", String.valueOf(rf.skillLevel()))
-                        .replace("{load}", String.valueOf(rf.loadCost()))
-                        .replace("{overload}", ovBadge));
-                if (!rf.appliedRunes().isEmpty()) {
-                    lines.add(msg(msgs, loc, "ui.loom.form-runes-header", "<#38bdf8>Linked Runes:</#38bdf8>"));
-                    String itemTpl = msg(msgs, loc, "ui.loom.cell-energized-item", "  <#e2e8f0>• {name} <#fbbf24>Lv.{rank}</#fbbf24></#e2e8f0>");
-                    for (var lr : rf.appliedRunes()) {
-                        lines.add(itemTpl
-                                .replace("{name}", WeaveTextHelper.resolveMarkup(msgs, loc, lr.rawDef().display().name()))
-                                .replace("{rank}", String.valueOf(lr.rank())));
-                    }
-                } else {
-                    lines.add(msg(msgs, loc, "ui.loom.form-runes-empty", "<#64748b>No linked Runes</#64748b>"));
-                }
-                if (!rf.outgoingConduits().isEmpty()) {
-                    lines.add(msg(msgs, loc, "ui.loom.form-conduits-header", "<#f59e0b>Conduit Outputs:</#f59e0b>"));
-                    String cTpl = msg(msgs, loc, "ui.loom.form-conduits-item", "  <#fde68a>{arrow} triggers {target}</#fde68a>");
-                    for (var lc : rf.outgoingConduits()) {
-                        SkillDefinition dst = snap.skill(lc.downstreamSkill());
-                        String dstName = dst != null ? WeaveTextHelper.resolveMarkup(msgs, loc, dst.display().name()) : lc.downstreamSkill().asString();
-                        lines.add(cTpl.replace("{arrow}", lc.direction().arrow()).replace("{target}", dstName));
-                    }
-                }
-            }
-            lines.add(msg(msgs, loc, "ui.loom.form-actions-hint", "<#64748b>Left: Replace | Right: Remove | Shift+Right: Details</#64748b>"));
-        } else if (placed.kind() == TileKind.RUNE) {
-            AugmentDefinition ad = snap.augment(placed.tileId());
-            var rr = compiled.runesByPos().get(pos);
-            boolean isFocused = pos.equals(focusPos);
-            icon = ad != null ? WeaveTextHelper.buildBukkitIcon(ad.display(), viewer) : new ItemStack(Material.AMETHYST_SHARD);
-            icon.editMeta(m -> m.setEnchantmentGlintOverride(true));
-            int rank = rr != null ? rr.rank() : Math.max(1, s.state().runeRank(placed.tileId()));
-            String rawRuneName = ad != null ? ad.rarity().colorTag() + WeaveTextHelper.resolveMarkup(msgs, loc, ad.display().name()) : placed.tileId().asString();
-            String baseName = rawRuneName + " <#fbbf24>Lv." + rank + "</#fbbf24>";
-            name = isFocused
-                    ? msg(msgs, loc, "ui.loom.rune-focus-prefix", "<#4ade80>[🔍 Previewing]</#4ade80> {name}").replace("{name}", baseName)
-                    : baseName;
-            if (ad != null) {
-                String hubBadge = rr != null && rr.onHub() ? msg(msgs, loc, "ui.loom.hub-badge", " <#22d3ee>[Hub +1]</#22d3ee>") : "";
-                String ovBadge = rr != null && rr.overloaded() ? msg(msgs, loc, "ui.loom.overload-badge", " <#f97316>[Overload +20%]</#f97316>") : "";
-                lines.add(msg(msgs, loc, "ui.loom.rune-stats-line", "<#94a3b8>Pattern: {topology} · Load {load}{hub}{overload}</#94a3b8>")
-                        .replace("{topology}", RuneItemService.topologyLabel(msgs, loc, ad.topology()))
-                        .replace("{load}", String.valueOf(rr != null ? rr.loadCost() : ad.loadCost()))
-                        .replace("{hub}", hubBadge)
-                        .replace("{overload}", ovBadge));
-                for (String dl : ad.display().effectiveLore(true)) {
-                    lines.add(WeaveTextHelper.resolveMarkup(msgs, loc, dl));
-                }
-                if (rr != null) {
-                    java.util.Set<GridPos> empPos = new java.util.HashSet<>();
-                    for (GridPos cp : rr.coveredCells()) {
-                        var rf = compiled.formsByPos().get(cp);
-                        if (rf != null && rf.appliedRunes().stream().anyMatch(lr -> lr.sourcePos().equals(pos))) {
-                            empPos.add(cp);
-                        }
-                    }
-                    lines.add(msg(msgs, loc, "ui.loom.rune-map-header", "<#64748b>Board Coverage (◈Self ★Active ▣Reach):</#64748b>"));
-                    for (String mapRow : RuneItemService.renderBoardCoverageDiagram(pos, rr.coveredCells(), empPos)) {
-                        lines.add("  " + mapRow);
-                    }
-                    if (!rr.empoweredForms().isEmpty()) {
-                        List<String> formNames = new ArrayList<>();
-                        for (WeaveKey fid : rr.empoweredForms()) {
-                            SkillDefinition fsd = snap.skill(fid);
-                            formNames.add(fsd != null ? WeaveTextHelper.resolveMarkup(msgs, loc, fsd.display().name()) : fid.key());
-                        }
-                        String sep = msg(msgs, loc, "ui.loom.rune-empowering-sep", "<#64748b>, </#64748b>");
-                        lines.add(msg(msgs, loc, "ui.loom.rune-empowering", "<#4ade80>✔ Empowering:</#4ade80> {forms}")
-                                .replace("{forms}", String.join(sep, formNames)));
-                    } else {
-                        lines.add(msg(msgs, loc, "ui.loom.rune-empowering-empty", "<#f87171>⚠ No compatible Forms in reach</#f87171>"));
-                    }
-                }
-            }
-            lines.add(isFocused
-                    ? msg(msgs, loc, "ui.loom.rune-actions-focused", "<#4ade80>Shift+Left: Hide Range</#4ade80>")
-                    : msg(msgs, loc, "ui.loom.rune-actions-normal", "<#38bdf8>Shift+Left: Highlight Range</#38bdf8>"));
-        } else {
-            ConduitDefinition cd = snap.conduit(placed.tileId());
-            var rc = compiled.conduitsByPos().get(pos);
-            icon = cd != null ? WeaveTextHelper.buildBukkitIcon(cd.display(), viewer) : new ItemStack(Material.REPEATER);
-            icon.editMeta(m -> m.setEnchantmentGlintOverride(true));
-            String cName = cd != null ? WeaveTextHelper.resolveMarkup(msgs, loc, cd.display().name()) : placed.tileId().asString();
-            name = cName + " <#fbbf24>[" + placed.direction().arrow() + "]</#fbbf24>";
-            if (rc != null && rc.linked()) {
-                SkillDefinition up = snap.skill(rc.upstreamForm());
-                SkillDefinition dn = snap.skill(rc.downstreamForm());
-                String upName = up != null ? WeaveTextHelper.resolveMarkup(msgs, loc, up.display().name()) : rc.upstreamForm().asString();
-                String dnName = dn != null ? WeaveTextHelper.resolveMarkup(msgs, loc, dn.display().name()) : rc.downstreamForm().asString();
-                lines.add(msg(msgs, loc, "ui.loom.conduit-linked", "<#4ade80>✔ Linked:</#4ade80> {upstream} {arrow} {downstream}")
-                        .replace("{upstream}", upName)
-                        .replace("{arrow}", placed.direction().arrow())
-                        .replace("{downstream}", dnName));
-            } else {
-                lines.add(msg(msgs, loc, "ui.loom.conduit-unlinked", "<#f87171>⚠ Unlinked Conduit</#f87171>"));
-            }
-            lines.add(msg(msgs, loc, "ui.loom.conduit-actions-hint", "<#64748b>Shift+Left: Rotate | Left: Replace | Right: Remove</#64748b>"));
-        }
-
-        return EntryData.builder(parent).prototype(icon).attr(KEY_LOOM_POS, pos)
-                .parsedVar("name", name).parsedVar("lore", String.join("\n", lines)).build();
-    }
-
-    private EntryData buildForgeRecipeEntry(Player viewer, MenuSession parent, RuneRecipeSpec recipe) {
-        var s = players.session(viewer.getUniqueId());
-        WeaveRegistrySnapshot snap = snapshotSupplier.get();
-        MessageBundle msgs = messagesSupplier.get();
-        Locale loc = msgs.resolveLocale(viewer);
-        ItemStack icon = (runeItems != null && snap != null)
-                ? runeItems.createTileItem(snap, recipe.resultId(), 1)
-                : new ItemStack(Material.AMETHYST_SHARD);
-        if (icon == null) icon = new ItemStack(Material.AMETHYST_SHARD);
-
-        List<String> lore = new ArrayList<>();
-        boolean can = s != null && runeForge != null && runeForge.canCraft(viewer, s, recipe);
-        lore.add(can
-                ? msg(msgs, loc, "ui.forge.status-ready", "<#4ade80>✔ Ready — click to forge</#4ade80>")
-                : msg(msgs, loc, "ui.forge.status-missing", "<#f87171>✖ Requirements not met</#f87171>"));
-        if (recipe.requiredAspect() != null && recipe.requiredAspectLevel() > 0) {
-            DisciplineProgress dp = s != null ? s.state().disciplines().get(recipe.requiredAspect()) : null;
-            int lv = dp != null ? dp.level() : 1;
-            String c = lv >= recipe.requiredAspectLevel() ? "<#4ade80>" : "<#f87171>";
-            DisciplineDefinition dd = snap != null ? snap.discipline(recipe.requiredAspect()) : null;
-            String aspectName = dd != null ? WeaveTextHelper.stripTags(WeaveTextHelper.resolveMarkup(msgs, loc, dd.display().name())) : recipe.requiredAspect().key();
-            lore.add(msg(msgs, loc, "ui.forge.req-aspect", "{color}• Aspect: {aspect} Lv.{have}/{need}</color>")
-                    .replace("{color}", c)
-                    .replace("{aspect}", aspectName)
-                    .replace("{have}", String.valueOf(lv))
-                    .replace("{need}", String.valueOf(recipe.requiredAspectLevel())));
-        }
-        if (recipe.dustCost() > 0) {
-            int have = s != null ? s.state().loomDust() : 0;
-            String c = have >= recipe.dustCost() ? "<#4ade80>" : "<#f87171>";
-            lore.add(msg(msgs, loc, "ui.forge.req-dust", "{color}• Loom Dust: {have}/{need}</color>")
-                    .replace("{color}", c)
-                    .replace("{have}", String.valueOf(have))
-                    .replace("{need}", String.valueOf(recipe.dustCost())));
-        }
-        if (recipe.expLevelCost() > 0) {
-            String c = viewer.getLevel() >= recipe.expLevelCost() ? "<#4ade80>" : "<#f87171>";
-            lore.add(msg(msgs, loc, "ui.forge.req-exp", "{color}• EXP Level: {have}/{need}</color>")
-                    .replace("{color}", c)
-                    .replace("{have}", String.valueOf(viewer.getLevel()))
-                    .replace("{need}", String.valueOf(recipe.expLevelCost())));
-        }
-        String itemTpl = msg(msgs, loc, "ui.forge.req-item", "{color}• {item}: {have}/{need}</color>");
-        for (var e : recipe.ingredients().entrySet()) {
-            int have = RuneForgeService.countMatching(viewer.getInventory(), e.getKey());
-            String c = have >= e.getValue() ? "<#4ade80>" : "<#f87171>";
-            lore.add(itemTpl.replace("{color}", c)
-                    .replace("{item}", e.getKey())
-                    .replace("{have}", String.valueOf(have))
-                    .replace("{need}", String.valueOf(e.getValue())));
-        }
-        return EntryData.builder(parent).prototype(icon).attr(KEY_RECIPE, recipe.id())
-                .parsedVar("name", WeaveTextHelper.resolveMarkup(msgs, loc, recipe.display().name()))
-                .parsedVar("lore", String.join("\n", lore))
-                .build();
-    }
-
     private void registerMenuActions(MenuRegistry registry) {
         registry.registerAction("weave:open-hub", (ActionContext ctx) -> openHub(ctx.player()));
         registry.registerAction("weave:open-loom", (ActionContext ctx) -> openLoom(ctx.player()));
@@ -1008,7 +564,7 @@ public final class WeaveMenuAndDialogHost implements AutoCloseable {
         dialogHost.open(p, "loom_tile_picker", new DialogSession(vars, () -> openLoom(p), null));
     }
 
-    private List<Map<String, Object>> buildLoomPickerRows(Player p, GridPos pos) {
+    List<Map<String, Object>> buildLoomPickerRows(Player p, GridPos pos) {
         var s = players.session(p.getUniqueId());
         WeaveRegistrySnapshot snap = snapshotSupplier.get();
         if (s == null || snap == null) return List.of();
@@ -1078,271 +634,7 @@ public final class WeaveMenuAndDialogHost implements AutoCloseable {
         dialogHost.open(p, "loom_stance_prefs", new DialogSession(vars, () -> openLoom(p), null));
     }
 
-    private void registerDialogActions() {
-        var reg = dialogHost.registry();
-        reg.registerActionHandle("weave:open-hub", ctx -> {
-            if (ctx.player() != null) openHub(ctx.player());
-            return com.aether.action.ActionResult.CONTINUE;
-        });
-        reg.registerActionHandle("weave:open-loom", ctx -> {
-            if (ctx.player() != null) openLoom(ctx.player());
-            return com.aether.action.ActionResult.CONTINUE;
-        });
-        reg.registerActionHandle("weave:open-forge", ctx -> {
-            if (ctx.player() != null) openForge(ctx.player());
-            return com.aether.action.ActionResult.CONTINUE;
-        });
-        reg.registerActionHandle("weave:open-loadouts", ctx -> {
-            if (ctx.player() != null) openLoadouts(ctx.player());
-            return com.aether.action.ActionResult.CONTINUE;
-        });
-        reg.registerActionHandle("weave:open-bindings", ctx -> {
-            if (ctx.player() != null) openBindings(ctx.player());
-            return com.aether.action.ActionResult.CONTINUE;
-        });
-        reg.registerActionHandle("weave:sync-adv", ctx -> {
-            Player p = ctx.player();
-            if (p != null) {
-                var s = players.session(p.getUniqueId());
-                if (s != null) advTracker.syncPlayer(p, false);
-                messagesSupplier.get().send(p, "cmd.adv-synced");
-            }
-            return com.aether.action.ActionResult.CONTINUE;
-        });
-        reg.registerDataSourceHandle("weave:loom-picker-tiles", ctx -> {
-            Player p = ctx.player();
-            Object rawPos = ctx.value("loom_pos");
-            if (p == null || !(rawPos instanceof GridPos pos)) return List.of();
-            return buildLoomPickerRows(p, pos);
-        });
-        reg.registerActionHandle("weave:loom-pick-tile", ctx -> {
-            Player p = ctx.player();
-            Object rawPos = ctx.value("loom_pos");
-            String chosen = String.valueOf(ctx.value("row.argument"));
-            if (p != null && rawPos instanceof GridPos pos && chosen != null) {
-                var s = players.session(p.getUniqueId());
-                int idx = chosen.indexOf(':');
-                if (s != null && idx > 0) {
-                    String prefix = chosen.substring(0, idx);
-                    String idRaw = chosen.substring(idx + 1);
-                    LoomPlacement pl = switch (prefix) {
-                        case "rune" -> LoomPlacement.rune(WeaveKey.parse(idRaw, "augment"));
-                        case "conduit" -> LoomPlacement.conduit(WeaveKey.parse(idRaw, "conduit"), Direction.RIGHT);
-                        default -> LoomPlacement.form(WeaveKey.parse(idRaw, WeaveKey.DEFAULT_NAMESPACE));
-                    };
-                    sendTxResult(p, null, players.applyLoomBoard(p, s.state().activeLoomBoard().withPlacement(pos, pl),
-                            p.hasPermission("aetherweave.admin")));
-                }
-                openLoom(p);
-            }
-            return com.aether.action.ActionResult.CONTINUE;
-        });
-        reg.registerDataSourceHandle("weave:loom-resonances", ctx -> {
-            Player p = ctx.player();
-            if (p == null) return List.of();
-            var s = players.session(p.getUniqueId());
-            WeaveRegistrySnapshot snap = snapshotSupplier.get();
-            if (s == null || snap == null) return List.of();
-            var cb = LoomGridCompiler.compile(snap, s.state().toView());
-            MessageBundle msgs = messagesSupplier.get();
-            Locale loc = msgs.resolveLocale(p);
-            String activeTpl = msg(msgs, loc, "ui.dialog.loom-resonance-active", "<#4ade80>[✔ Active]</#4ade80> {name}");
-            String switchTpl = msg(msgs, loc, "ui.dialog.loom-resonance-switch", "<#94a3b8>[Switch]</#94a3b8> {name}");
-            List<Map<String, Object>> rows = new ArrayList<>();
-            for (SkillDefinition res : cb.eligibleResonances()) {
-                boolean active = cb.activeResonance() != null && cb.activeResonance().id().equals(res.id());
-                String label = (active ? activeTpl : switchTpl)
-                        .replace("{name}", WeaveTextHelper.resolveMarkup(msgs, loc, res.display().name()));
-                rows.add(Map.of("id", res.id().asString(), "label", label));
-            }
-            return rows;
-        });
-        reg.registerActionHandle("weave:loom-pick-resonance", ctx -> {
-            Player p = ctx.player();
-            String chosen = String.valueOf(ctx.value("row.argument"));
-            if (p != null) {
-                var s = players.session(p.getUniqueId());
-                WeaveKey rk = WeaveKey.tryParse(chosen, "codex");
-                if (s != null && rk != null) {
-                    sendTxResult(p, null, players.applyLoomBoard(p, s.state().activeLoomBoard().withActiveResonance(rk),
-                            p.hasPermission("aetherweave.admin")));
-                }
-                openLoom(p);
-            }
-            return com.aether.action.ActionResult.CONTINUE;
-        });
-        reg.registerActionHandle("weave:loom-save-stance", ctx -> {
-            Player p = ctx.player();
-            if (p != null) {
-                var s = players.session(p.getUniqueId());
-                if (s != null) {
-                    Object rawShift = ctx.submission().values().get("shift_f");
-                    Object rawAuto = ctx.submission().values().get("auto_exit");
-                    boolean shiftF = rawShift instanceof Boolean b ? b : Boolean.parseBoolean(String.valueOf(rawShift));
-                    boolean autoExit = rawAuto instanceof Boolean b ? b : Boolean.parseBoolean(String.valueOf(rawAuto));
-                    s.state().setStancePrefs(new StancePreferences(autoExit, shiftF));
-                    players.markDirtyAndRefresh(p.getUniqueId(), ProfileState.DIRTY_PLAYER);
-                }
-                openLoom(p);
-            }
-            return com.aether.action.ActionResult.CONTINUE;
-        });
-        reg.registerActionHandle("weave:loadout-save", ctx -> {
-            Player p = ctx.player();
-            if (p != null) {
-                Object rawName = ctx.submission().values().get("name");
-                String clean = rawName != null ? rawName.toString().trim() : "";
-                if (!clean.isEmpty()) {
-                    String id = clean.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_-]", "_");
-                    if (id.replace("_", "").replace("-", "").isEmpty()) {
-                        id = "preset_" + Integer.toHexString(clean.hashCode()) + "_" + (System.currentTimeMillis() & 0xFFFFL);
-                    }
-                    players.saveLoadout(p.getUniqueId(), id, clean);
-                    messagesSupplier.get().sendArgs(p, "cmd.loadout-saved", "name", clean);
-                }
-                openLoadouts(p);
-            }
-            return com.aether.action.ActionResult.CONTINUE;
-        });
-        reg.registerDataSourceHandle("weave:bindable-skills", ctx -> {
-            Player p = ctx.player();
-            if (p == null) return List.of();
-            var s = players.session(p.getUniqueId());
-            WeaveRegistrySnapshot snap = snapshotSupplier.get();
-            if (s == null || snap == null) return List.of();
-            MessageBundle msgs = messagesSupplier.get();
-            Locale loc = msgs.resolveLocale(p);
-            List<Map<String, Object>> rows = new ArrayList<>();
-            for (SkillProgress sp : s.state().skills().values()) {
-                if (sp.learnedLevel() <= 0 || !sp.equipped()) continue;
-                SkillDefinition sd = snap.skill(sp.skillId());
-                if (sd == null || SkillCardFormatter.isPurePassive(sd)) continue;
-                rows.add(Map.of("id", sd.id().asString(), "label", WeaveTextHelper.resolveMarkup(msgs, loc, sd.display().name())));
-            }
-            return rows;
-        });
-        reg.registerActionHandle("weave:bind-slot-pick", ctx -> {
-            Player p = ctx.player();
-            Object rawSlot = ctx.value("slot");
-            String chosen = String.valueOf(ctx.value("row.argument"));
-            if (p != null && rawSlot != null) {
-                WeaveKey key = WeaveKey.tryParse(chosen, WeaveKey.DEFAULT_NAMESPACE);
-                if (key != null) players.bindSlot(p.getUniqueId(), rawSlot.toString(), key);
-                openBindings(p);
-            }
-            return com.aether.action.ActionResult.CONTINUE;
-        });
-        reg.registerActionHandle("weave:confirm-respec", ctx -> {
-            Player p = ctx.player();
-            if (p != null) {
-                String op = String.valueOf(ctx.value("row.argument"));
-                WeaveKey skillId = WeaveKey.tryParse(String.valueOf(ctx.value("skill_id")), WeaveKey.DEFAULT_NAMESPACE);
-                WeaveKey discId = WeaveKey.tryParse(String.valueOf(ctx.value("discipline_id")), WeaveKey.DEFAULT_NAMESPACE);
-                if ("yes".equals(op) && skillId != null) {
-                    sendTxResult(p, skillId, players.unlearn(p.getUniqueId(), skillId,
-                            snapshotSupplier.get().settings().cascadeUnlearnByDefault()));
-                }
-                if (discId != null) openTree(p, discId);
-                else openHub(p);
-            }
-            return com.aether.action.ActionResult.CONTINUE;
-        });
-        reg.registerActionHandle("weave:confirm-delete-loadout", ctx -> {
-            Player p = ctx.player();
-            if (p != null) {
-                String op = String.valueOf(ctx.value("row.argument"));
-                Object lid = ctx.value("loadout_id");
-                if ("yes".equals(op) && lid != null) {
-                    sendTxResult(p, null, players.deleteLoadout(p.getUniqueId(), lid.toString()));
-                }
-                openLoadouts(p);
-            }
-            return com.aether.action.ActionResult.CONTINUE;
-        });
-        reg.registerDataSourceHandle("weave:socket-bench-entries", ctx -> {
-            Player p = ctx.player();
-            if (p == null) return List.of();
-            WeaveRegistrySnapshot snap = snapshotSupplier.get();
-            var s = players.session(p.getUniqueId());
-            WeaveKey skillId = WeaveKey.tryParse(String.valueOf(ctx.value("skill_id")), WeaveKey.DEFAULT_NAMESPACE);
-            if (snap == null || s == null || skillId == null) return List.of();
-            SkillDefinition sd = snap.skill(skillId);
-            SkillProgress sp = s.state().skills().get(skillId);
-            if (sd == null || sp == null) return List.of();
-            return WeaveDialogViews.buildSocketBenchRows(snap, messagesSupplier.get(), players, s, sd, sp, p);
-        });
-        reg.registerActionHandle("weave:socket-bench-pick", ctx -> {
-            Player p = ctx.player();
-            if (p != null) {
-                WeaveKey skillId = WeaveKey.tryParse(String.valueOf(ctx.value("skill_id")), WeaveKey.DEFAULT_NAMESPACE);
-                String picked = String.valueOf(ctx.value("row.argument"));
-                if (skillId != null && picked != null) {
-                    boolean adminBypass = p.hasPermission("aetherweave.admin");
-                    if (picked.startsWith("remove:")) {
-                        WeaveKey ak = WeaveKey.tryParse(picked.substring("remove:".length()), "augment");
-                        if (ak != null) sendTxResult(p, skillId, players.unsocketAugment(p.getUniqueId(), skillId, ak));
-                    } else if (picked.startsWith("add:")) {
-                        WeaveKey ak = WeaveKey.tryParse(picked.substring("add:".length()), "augment");
-                        if (ak != null) sendTxResult(p, skillId, players.socketAugment(p.getUniqueId(), skillId, ak, !adminBypass));
-                    }
-                    openSocketBenchDialog(p, skillId);
-                }
-            }
-            return com.aether.action.ActionResult.CONTINUE;
-        });
-        reg.registerActionHandle("weave:socket-bench-back", ctx -> {
-            Player p = ctx.player();
-            if (p != null) {
-                WeaveKey skillId = WeaveKey.tryParse(String.valueOf(ctx.value("skill_id")), WeaveKey.DEFAULT_NAMESPACE);
-                if (skillId != null) openSkillDetailDialog(p, skillId);
-            }
-            return com.aether.action.ActionResult.CONTINUE;
-        });
-        reg.registerActionHandle("weave:preview-cast", ctx -> {
-            Object req = ctx.value("preview_request");
-            if (req instanceof PreviewCastRequest pr && previewCastHandler != null) {
-                previewCastHandler.accept(pr);
-            }
-            return com.aether.action.ActionResult.CONTINUE;
-        });
-        reg.registerActionHandle("weave:detail-action", ctx -> {
-            Player p = ctx.player();
-            if (p == null) return com.aether.action.ActionResult.CONTINUE;
-            String op = String.valueOf(ctx.value("row.argument"));
-            WeaveKey skillId = WeaveKey.tryParse(String.valueOf(ctx.value("skill_id")), WeaveKey.DEFAULT_NAMESPACE);
-            WeaveKey discId = WeaveKey.tryParse(String.valueOf(ctx.value("discipline_id")), WeaveKey.DEFAULT_NAMESPACE);
-            switch (op) {
-                case "upgrade" -> {
-                    if (skillId != null) {
-                        sendTxResult(p, skillId, players.learnOrUpgrade(p.getUniqueId(), skillId));
-                        openSkillDetailDialog(p, skillId);
-                    }
-                }
-                case "toggle-equip" -> {
-                    if (skillId != null) {
-                        var s = players.session(p.getUniqueId());
-                        SkillProgress sp = s != null ? s.state().skills().get(skillId) : null;
-                        sendTxResult(p, skillId, players.setEquipped(p.getUniqueId(), skillId, sp == null || !sp.equipped()));
-                        openSkillDetailDialog(p, skillId);
-                    }
-                }
-                case "prefs" -> { if (skillId != null) openPreferenceDialog(p, skillId); }
-                case "sockets" -> { if (skillId != null) openSocketBenchDialog(p, skillId); }
-                case "respec" -> {
-                    if (skillId != null) {
-                        openRespecConfirmDialog(p, skillId);
-                    }
-                }
-                default -> {
-                    if (discId != null) openTree(p, discId);
-                    else openHub(p);
-                }
-            }
-            return com.aether.action.ActionResult.CONTINUE;
-        });
-    }
-
-    private void openRespecConfirmDialog(Player player, WeaveKey skillId) {
+    void openRespecConfirmDialog(Player player, WeaveKey skillId) {
         WeaveRegistrySnapshot snap = snapshotSupplier.get();
         SkillDefinition skill = snap != null ? snap.skill(skillId) : null;
         if (skill == null) return;
@@ -1356,7 +648,7 @@ public final class WeaveMenuAndDialogHost implements AutoCloseable {
         dialogHost.open(player, "confirm_respec", new DialogSession(vars, () -> openTree(player, skill.disciplineId()), null));
     }
 
-    private void openDeleteLoadoutConfirmDialog(Player player, String loadoutId) {
+    void openDeleteLoadoutConfirmDialog(Player player, String loadoutId) {
         if ("default".equalsIgnoreCase(loadoutId)) {
             sendTxResult(player, null, players.deleteLoadout(player.getUniqueId(), loadoutId));
             openLoadouts(player);
@@ -1371,7 +663,7 @@ public final class WeaveMenuAndDialogHost implements AutoCloseable {
         dialogHost.open(player, "confirm_delete_loadout", new DialogSession(vars, () -> openLoadouts(player), null));
     }
 
-    private void sendTxResult(Player player, @Nullable WeaveKey skillId, TransactionResult res) {
+    void sendTxResult(Player player, @Nullable WeaveKey skillId, TransactionResult res) {
         MessageBundle msgs = messagesSupplier.get();
         Locale loc = msgs.resolveLocale(player);
         WeaveRegistrySnapshot snap = snapshotSupplier.get();

@@ -11,14 +11,10 @@ import com.aether.text.placeholder.ExternalPlaceholderBackend;
 import com.aether.weave.api.model.DisplayMeta;
 import com.aether.weave.api.model.SkillDefinition;
 import com.aether.weave.engine.runtime.CompiledPlayerWeave;
-import com.github.benmanes.caffeine.cache.Cache;
-import com.github.benmanes.caffeine.cache.Caffeine;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.minimessage.MiniMessage;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
-import org.bukkit.Bukkit;
-import org.bukkit.Material;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
@@ -44,15 +40,7 @@ public final class WeaveTextHelper {
         return df;
     });
 
-    private record IconKey(String icon, boolean glow, @Nullable Integer customModelData) {}
-
-    private static final Cache<IconKey, ItemStack> ICON_PROTOTYPES = Caffeine.newBuilder().maximumSize(512).build();
-
     private WeaveTextHelper() {}
-
-    public static void clearIconCache() {
-        ICON_PROTOTYPES.invalidateAll();
-    }
 
     public static String fmt(double v) {
         return NUM.get().format(v);
@@ -143,36 +131,11 @@ public final class WeaveTextHelper {
     }
 
     public static ItemStack buildBukkitIcon(DisplayMeta display, @Nullable Player viewer) {
-        String iconSpec = display.icon();
-        if (CustomItemRegistry.hasPrefix(iconSpec)) {
-            ItemStack custom = CustomItemRegistry.build(iconSpec);
-            if (custom != null && !custom.getType().isAir()) {
-                return custom;
-            }
-        }
-        if (Bukkit.getServer() == null) {
-            Material mat = Material.matchMaterial(iconSpec);
-            return new ItemStack(mat != null && !mat.isAir() ? mat : Material.BOOK);
-        }
-        IconKey key = new IconKey(iconSpec, display.glow(), display.customModelData());
-        ItemStack proto = ICON_PROTOTYPES.get(key, k -> {
-            Material mat = Material.matchMaterial(k.icon());
-            if (mat == null || mat.isAir()) mat = Material.BOOK;
-            ItemStack stack = new ItemStack(mat);
-            if (k.glow()) {
-                stack.editMeta(meta -> meta.setEnchantmentGlintOverride(true));
-            }
-            if (k.customModelData() != null) {
-                int cmd = k.customModelData();
-                stack.editMeta(meta -> {
-                    var comp = meta.getCustomModelDataComponent();
-                    comp.setFloats(List.of((float) cmd));
-                    meta.setCustomModelDataComponent(comp);
-                });
-            }
-            return stack;
-        });
-        return proto.clone();
+        return buildBukkitIcon(display, viewer, null);
+    }
+
+    public static ItemStack buildBukkitIcon(DisplayMeta display, @Nullable Player viewer, @Nullable WeaveIconCache cache) {
+        return cache != null ? cache.buildBukkitIcon(display) : WeaveIconCache.buildUncached(display);
     }
 
     public static com.github.retrooper.packetevents.protocol.item.ItemStack buildPacketIcon(
