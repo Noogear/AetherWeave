@@ -54,16 +54,11 @@ public final class WeaveTextHelper {
 
     /** Resolves inline MiniMessage or {@code lang:<key>} references against {@link MessageBundle}. */
     public static String resolveMarkup(MessageBundle messages, @Nullable Locale locale, @Nullable String raw) {
-        if (raw == null || raw.isEmpty()) return "";
-        if (raw.startsWith("lang:")) {
-            String key = raw.substring("lang:".length()).trim();
-            return messages.raw(locale, key);
-        }
-        return raw;
+        return messages.resolveMarkup(locale, raw);
     }
 
     public static Component render(MessageBundle messages, @Nullable Locale locale, @Nullable String raw, TagResolver... resolvers) {
-        String markup = resolveMarkup(messages, locale, raw);
+        String markup = messages.resolveMarkup(locale, raw);
         String normalized = MessageBundle.normalizePlaceholders(markup);
         return AetherText.renderNoItalic(locale, normalized, TagArgs.combine(resolvers));
     }
@@ -77,16 +72,11 @@ public final class WeaveTextHelper {
             TagResolver... resolvers
     ) {
         Locale locale = viewer != null ? messages.resolveLocale(viewer) : null;
-        String markup = resolveMarkup(messages, locale, raw);
-        String normalized = MessageBundle.normalizePlaceholders(markup);
+        String normalized = MessageBundle.normalizePlaceholders(messages.resolveMarkup(locale, raw));
         if (viewer != null && CompiledPlaceholderTemplate.hasPotentialToken(normalized)) {
-            ExternalPlaceholderBackend backend = AetherText.externalPlaceholderBackend();
-            if (backend != null && backend.isAvailable()) {
-                OfflinePlayer owner = ownerEntity instanceof OfflinePlayer op ? op : viewer;
-                Component comp = CompiledPlaceholderTemplate.compileCached(normalized)
-                        .renderComponent(backend, owner, viewer, MiniMessage.miniMessage(), resolvers);
-                return comp.decorationIfAbsent(TextDecoration.ITALIC, TextDecoration.State.FALSE);
-            }
+            OfflinePlayer owner = ownerEntity instanceof OfflinePlayer op ? op : viewer;
+            return messages.renderExternal(owner, viewer, normalized, resolvers)
+                    .decorationIfAbsent(TextDecoration.ITALIC, TextDecoration.State.FALSE);
         }
         return AetherText.renderNoItalic(locale, normalized, TagArgs.combine(resolvers));
     }

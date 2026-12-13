@@ -21,7 +21,7 @@ import com.aether.weave.engine.runtime.EntityTagContainer;
 import com.aether.weave.engine.runtime.LearningTransactionEngine;
 import com.aether.weave.engine.runtime.ProfileState;
 import com.aether.weave.engine.runtime.StatAggregator;
-import com.aether.weave.plugin.storage.PlayerClaimFence;
+import com.aether.runtime.PlayerSessionFence;
 import com.aether.weave.plugin.storage.WeaveStorage;
 import com.aether.weave.plugin.ui.WeaveProjectionProvider;
 import com.aether.weave.plugin.ui.HudCompositor;
@@ -57,7 +57,7 @@ import java.util.function.Supplier;
 
 /**
  * Coordinates player persistent {@link ProfileState} and derived {@link CompiledPlayerWeave}
- * snapshots with {@link PlayerClaimFence}, {@link AttributeSyncService}, {@link OwnerPulseCoordinator},
+ * snapshots with {@link PlayerSessionFence}, {@link AttributeSyncService}, {@link OwnerPulseCoordinator},
  * {@link WeaveProjectionProvider}, and {@link HudCompositor} — strictly Folia entity-thread safe.
  */
 public final class WeavePlayerManager implements Listener, AutoCloseable {
@@ -195,7 +195,7 @@ public final class WeavePlayerManager implements Listener, AutoCloseable {
     }
 
     private final WeaveStorage storage;
-    private final PlayerClaimFence claimFence = new PlayerClaimFence();
+    private final PlayerSessionFence claimFence = new PlayerSessionFence();
     private final AttributeSyncService attributeSync = new AttributeSyncService();
     private final OwnerPulseCoordinator pulseCoordinator;
     private final TransactionGate txGate = new TransactionGate();
@@ -325,7 +325,7 @@ public final class WeavePlayerManager implements Listener, AutoCloseable {
 
     public void loadOnlinePlayer(Player player) {
         UUID pid = player.getUniqueId();
-        PlayerClaimFence.Claim claim = claimFence.claim(pid);
+        PlayerSessionFence.Claim claim = claimFence.claim(pid);
         claim.waitBeforeLoad()
                 .thenCompose(_ -> storage.loadAsync(pid, claim.epoch()))
                 .whenComplete((state, err) -> {

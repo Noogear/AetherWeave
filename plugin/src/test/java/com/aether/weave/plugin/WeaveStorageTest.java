@@ -26,7 +26,7 @@ import com.aether.weave.plugin.runtime.PipelineRunner;
 import com.aether.weave.plugin.runtime.PluginCompileSupport;
 import com.aether.weave.plugin.runtime.primitives.BuiltinPrimitives;
 import com.aether.weave.plugin.sandbox.TempBlockService;
-import com.aether.weave.plugin.storage.PlayerClaimFence;
+import com.aether.runtime.PlayerSessionFence;
 import com.aether.weave.plugin.storage.WeaveStorage;
 import org.bukkit.Material;
 import org.junit.jupiter.api.Test;
@@ -378,7 +378,7 @@ class WeaveStorageTest {
 
     @Test
     void claimFenceInvalidatesStaleEpochAndGatesRelogin() {
-        PlayerClaimFence fence = new PlayerClaimFence();
+        PlayerSessionFence fence = new PlayerSessionFence();
         UUID pid = UUID.randomUUID();
         var c1 = fence.claim(pid);
         assertTrue(fence.isCurrent(pid, c1.epoch()));
@@ -464,7 +464,7 @@ class WeaveStorageTest {
 
     @Test
     void playerClaimFenceRecoversFromFailedSaveAndInvalidatesEpoch() {
-        var fence = new com.aether.weave.plugin.storage.PlayerClaimFence();
+        var fence = new PlayerSessionFence();
         UUID pid = UUID.randomUUID();
         var first = fence.claim(pid);
         fence.release(pid, first.epoch(), java.util.concurrent.CompletableFuture.failedFuture(new RuntimeException("io error")));
