@@ -99,7 +99,7 @@ public final class WeaveCommand {
         if (slot.contains(":")) {
             WeaveKey sk = WeaveKey.tryParse(slot, WeaveKey.DEFAULT_NAMESPACE);
             if (sk == null) return Reply.error("cmd.unknown-skill", "skill", slot);
-            return plugin.castSkill(p, sk) ? Reply.silent() : Reply.error("cmd.slot-cast-no-active", "skill", sk.asString());
+            return plugin.api().castSkill(p, sk) ? Reply.silent() : Reply.error("cmd.slot-cast-no-active", "skill", sk.asString());
         }
         return plugin.castBoundSlot(p, slot);
     }
@@ -138,10 +138,10 @@ public final class WeaveCommand {
     ) {
         WeaveKey key = WeaveKey.tryParse(runeRaw, "augment");
         if (key == null) return Reply.error("cmd.unknown-augment", "augment", runeRaw);
-        var item = plugin.createRuneItem(key, amount);
+        var item = plugin.api().createRuneItem(key, amount);
         if (item == null) {
             key = WeaveKey.tryParse(runeRaw, "conduit");
-            item = key != null ? plugin.createRuneItem(key, amount) : null;
+            item = key != null ? plugin.api().createRuneItem(key, amount) : null;
         }
         if (item == null) return Reply.error("cmd.unknown-augment", "augment", runeRaw);
         var finalItem = item;
@@ -277,7 +277,7 @@ public final class WeaveCommand {
         }
         final Duration finalDur = dur;
         plugin.scheduler().runForEntity(target, () ->
-                plugin.grantTempSkill(target.getUniqueId(), key, level, remember, finalDur, "cmd:" + ctx.sender().getName()), null);
+                plugin.api().grantTempSkill(target.getUniqueId(), key, level, remember, finalDur, "cmd:" + ctx.sender().getName()), null);
         return Reply.of("cmd.temp-grant",
                 "player", target.getName(),
                 "skill", key.asString(),
@@ -297,7 +297,7 @@ public final class WeaveCommand {
         CommandSender sender = ctx.sender();
         String targetName = target.getName();
         plugin.scheduler().runHereOrForEntity(target, () -> {
-            boolean had = plugin.revokeTempSkill(target.getUniqueId(), key);
+            boolean had = plugin.api().revokeTempSkill(target.getUniqueId(), key);
             replyAsync(sender, had ? "cmd.temp-revoke" : "cmd.temp-missing", "player", targetName, "skill", key.asString());
         }, () -> replyAsync(sender, "cmd.player-not-loaded"));
         return Reply.silent();

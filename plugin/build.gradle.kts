@@ -30,7 +30,6 @@ dependencies {
 
     compileOnly(libs.paper.api)
     compileOnly(libs.packetevents.spigot)
-    compileOnly(libs.sparrow.ui)
     compileOnly(libs.fastutil)
     compileOnly(libs.caffeine)
     compileOnly(libs.gson)
@@ -55,7 +54,6 @@ dependencies {
     testImplementation(libs.aether.extension)
     testImplementation(libs.paper.api)
     testImplementation(libs.packetevents.spigot)
-    testImplementation(libs.sparrow.ui)
     testImplementation(libs.fastutil)
     testImplementation(libs.caffeine)
     testImplementation(libs.gson)
