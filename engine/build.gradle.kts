@@ -1,11 +1,15 @@
+plugins {
+    id("com.aether.java25")
+}
+
 dependencies {
     api(project(":api"))
     compileOnly(libs.paper.api)
-    compileOnly("com.aether:aether-runtime:1.0.0")
-    compileOnly("com.aether:aether-text:1.0.0")
-    compileOnly("com.aether:aether-item:1.0.0")
-    compileOnly("com.aether:aether-packet:1.0.0")
-    compileOnly("com.aether:aether-advancement:1.0.0")
+    compileOnly(libs.aether.runtime)
+    compileOnly(libs.aether.text)
+    compileOnly(libs.aether.item)
+    compileOnly(libs.aether.packet)
+    compileOnly(libs.aether.advancement)
     compileOnly(libs.packetevents.spigot)
     compileOnly(libs.fastutil)
     compileOnly(libs.caffeine)
@@ -13,11 +17,11 @@ dependencies {
     compileOnly(libs.snakeyaml)
 
     testImplementation(libs.paper.api)
-    testImplementation("com.aether:aether-runtime:1.0.0")
-    testImplementation("com.aether:aether-text:1.0.0")
-    testImplementation("com.aether:aether-item:1.0.0")
-    testImplementation("com.aether:aether-packet:1.0.0")
-    testImplementation("com.aether:aether-advancement:1.0.0")
+    testImplementation(libs.aether.runtime)
+    testImplementation(libs.aether.text)
+    testImplementation(libs.aether.item)
+    testImplementation(libs.aether.packet)
+    testImplementation(libs.aether.advancement)
     testImplementation(libs.packetevents.spigot)
     testImplementation(libs.fastutil)
     testImplementation(libs.caffeine)

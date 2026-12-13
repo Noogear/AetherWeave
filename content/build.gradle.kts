@@ -1,3 +1,7 @@
+plugins {
+    id("com.aether.java25")
+}
+
 dependencies {
     api(project(":api"))
     compileOnly(libs.paper.api)

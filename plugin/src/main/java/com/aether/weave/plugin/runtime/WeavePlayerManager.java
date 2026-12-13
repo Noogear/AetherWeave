@@ -1089,7 +1089,10 @@ public final class WeavePlayerManager implements Listener, AutoCloseable {
                     cf.complete(null);
                 }
             }, () -> cf.complete(null));
-            captures.add(cf);
+            captures.add(cf.orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).exceptionally(_ -> {
+                requeue.merge(pid, mask, (a, b) -> a | b);
+                return null;
+            }));
         }
         if (captures.isEmpty()) {
             if (!requeue.isEmpty()) storage.requeueDirty(requeue);
@@ -1107,7 +1110,7 @@ public final class WeavePlayerManager implements Listener, AutoCloseable {
                     return storage.writeSnapshotsAsync(snaps).thenApply(ok -> {
                         if (!Boolean.TRUE.equals(ok)) return 0;
                         for (WeaveStorage.FlushSnapshot snap : snaps) {
-                            if (snap.deletedSkillKeys().isEmpty()) continue;
+                            if (snap.deletedSkillKeys().isEmpty() && snap.deletedLoadoutIds().isEmpty()) continue;
                             Player p = Bukkit.getPlayer(snap.playerId());
                             Session live = sessions.get(snap.playerId());
                             if (p != null && live != null) {

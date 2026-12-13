@@ -81,10 +81,12 @@ import com.aether.weave.plugin.storage.WeaveStorage;
 import com.aether.weave.plugin.ui.WeaveProjectionProvider;
 import com.aether.weave.plugin.ui.HudCompositor;
 import com.aether.weave.plugin.ui.WeaveMenuAndDialogHost;
+import com.aether.kernel.AetherPlugin;
+import com.aether.kernel.ModuleContext;
+import com.aether.kernel.ModuleGraph;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.ServicePriority;
-import org.bukkit.plugin.java.JavaPlugin;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -107,7 +109,7 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * Main Paper / Folia 26.3 host plugin for AetherWeave.
  */
-public final class AetherWeavePlugin extends JavaPlugin implements AetherWeaveApi {
+public final class AetherWeavePlugin extends AetherPlugin implements AetherWeaveApi {
 
     public record ReloadReport(
             boolean success,
@@ -174,27 +176,30 @@ public final class AetherWeavePlugin extends JavaPlugin implements AetherWeaveAp
     private final AtomicBoolean worldSandboxListenerBound = new AtomicBoolean(false);
 
     @Override
-    public void onEnable() {
-        if (!AetherServiceHub.validateEnvironment(this)) {
-            return;
-        }
+    protected void installModules(ModuleGraph graph) {
+        graph.addModule("content", this::startContent);
+        graph.addModule("storage", this::startStorage, "content");
+        graph.addModule("runtime", this::startRuntime, "storage");
+        graph.addModule("loom", this::startLoom, "runtime");
+    }
+
+    private int bootAddonPacks;
+
+    private void startContent(ModuleContext ctx) {
         Path dataDir = getDataFolder().toPath();
         builtinPack.registerPrimitives(strandRegistry);
         BuiltinPrimitives.registerAll(strandRegistry);
         extractMissingDefaults(dataDir, builtinPack.defaultYamlResources());
 
-        this.addonLoader = new WeaveAddonLoader(dataDir, getClass().getClassLoader(), strandRegistry, getSLF4JLogger());
-        int addonPacks = addonLoader.reloadAddons();
+        this.addonLoader = ctx.track(new WeaveAddonLoader(dataDir, getClass().getClassLoader(), strandRegistry, getSLF4JLogger()));
+        this.bootAddonPacks = addonLoader.reloadAddons();
 
         this.configManager = ConfigManager.builder().format(YamlFormat.create()).build();
         ResourceProvider defaultsProvider = this::openDefaultResource;
 
-        // Compile initial registry snapshot
         WeaveCompiler.CompileResult initial = compiler.compile(dataDir);
         if (!initial.isSuccess()) {
-            getSLF4JLogger().error("Failed to compile AetherWeave YAML definitions:\n{}", initial.diagnostics().formatAll());
-            getServer().getPluginManager().disablePlugin(this);
-            return;
+            throw new IllegalStateException("Failed to compile AetherWeave YAML definitions:\n" + initial.diagnostics().formatAll());
         }
         if (initial.diagnostics().hasWarnings()) {
             getSLF4JLogger().warn("AetherWeave config warnings:\n{}", initial.diagnostics().formatAll());
@@ -211,35 +216,38 @@ public final class AetherWeavePlugin extends JavaPlugin implements AetherWeaveAp
                 .defaults(defaultsProvider, "lang/zh_CN.yml", "lang/en_US.yml")
                 .load();
 
-        this.scheduler = new AetherScheduler(this);
-        this.hud = new HudCompositor();
+        this.scheduler = ctx.track(new AetherScheduler(this));
+        this.hud = ctx.track(new HudCompositor());
         this.packetHudBridge = com.aether.weave.plugin.ui.PacketEventsHudBridge.tryInstall(this.hud, getSLF4JLogger());
-        applyHudConfig(dataDir.resolve("config.yml"));
+    }
 
+    private void startStorage(ModuleContext ctx) throws SQLException {
+        Path dataDir = getDataFolder().toPath();
         DatabaseConfig dbConfig = readDatabaseConfig(dataDir.resolve("config.yml"));
-        this.storage = new WeaveStorage(dataDir, dbConfig, getSLF4JLogger());
-        try {
-            this.storage.initialize();
-        } catch (SQLException ex) {
-            getSLF4JLogger().error("Failed to initialize AetherWeave database", ex);
-            getServer().getPluginManager().disablePlugin(this);
-            return;
-        }
+        this.storage = ctx.track(new WeaveStorage(dataDir, dbConfig, getSLF4JLogger()));
+        this.storage.initialize();
+    }
 
-        this.advTracker = new WeaveProjectionProvider(
-                this, scheduler, hud, snapshotRef::get, treesRef::get, () -> messages);
+    private void startRuntime(ModuleContext ctx) {
+        Path dataDir = getDataFolder().toPath();
+        ResourceProvider defaultsProvider = this::openDefaultResource;
+        WeaveRegistrySnapshot snap = snapshotRef.get();
+        Map<WeaveKey, CompiledTree> trees = treesRef.get();
+
+        this.advTracker = ctx.track(new WeaveProjectionProvider(
+                this, scheduler, hud, snapshotRef::get, treesRef::get, () -> messages));
         this.advTracker.rebuildRootIndex(trees);
         this.advTracker.attachTabListener();
 
-        this.playerManager = new WeavePlayerManager(
+        this.playerManager = ctx.track(new WeavePlayerManager(
                 storage, scheduler, hud, advTracker,
                 strandRegistry, compileSupportRef::get,
                 snapshotRef::get, () -> messages,
                 pid -> { if (uiHost != null) uiHost.notifyViewerChanged(pid); },
                 pid -> { if (uiHost != null) uiHost.forgetViewer(pid); },
                 getSLF4JLogger()
-        );
-        getServer().getPluginManager().registerEvents(playerManager, this);
+        ));
+        ctx.registerListener(playerManager);
         com.aether.packet.advancement.LKeyProjectionHub.sharedOrLocal(this).register(this, advTracker);
         var advancements = com.aether.advancement.AdvancementService.find(this);
         advTracker.bindProfiles(id -> playerManager.profileView(id).orElse(null));
@@ -247,15 +255,14 @@ public final class AetherWeavePlugin extends JavaPlugin implements AetherWeaveAp
         playerManager.setAdvancementSignals(advancementSignals);
         advancementSignals.reload();
 
-        this.uiHost = new WeaveMenuAndDialogHost(
+        this.uiHost = ctx.track(new WeaveMenuAndDialogHost(
                 this, dataDir, configManager, defaultsProvider, messages,
                 playerManager, advTracker, snapshotRef::get, treesRef::get, () -> messages,
                 getSLF4JLogger()
-        );
+        ));
 
         this.eventMapper = new EventMappingBinder(this, getSLF4JLogger());
 
-        // Wire P3 sandbox, protection probes, anti-exploit, tracer, behavior executor & lazy router
         this.blockProtection = ProtectionService.sharedOrLocal(this, getSLF4JLogger(), "aetherweave.bypass.protection");
         this.combatProtection = CombatProtectionProbe.sharedOrLocal(this, blockProtection, "aetherweave.bypass.protection");
         this.managedBlocks = new ManagedBlockService(this);
@@ -264,15 +271,16 @@ public final class AetherWeavePlugin extends JavaPlugin implements AetherWeaveAp
 
         var rules = snap.runtimeRules();
         this.rewindBuffer = new HistoryRewindBuffer(rules.historyRewindMaxEntries(), rules.historyRewindMinAgoMs());
-        this.decoyService = new VirtualDecoyService(scheduler, () -> messages);
-        this.tempBlocks = new TempBlockService(scheduler, combatProtection, dataDir.resolve("data/temp-blocks-journal.json"));
+        ctx.onClose(rewindBuffer::clearAll);
+        this.decoyService = ctx.track(new VirtualDecoyService(scheduler, () -> messages));
+        this.tempBlocks = ctx.track(new TempBlockService(scheduler, combatProtection, dataDir.resolve("data/temp-blocks-journal.json")));
         this.tempBlocks.setOnActivate(this::ensureTempBlockListener);
         int pendingTemp = this.tempBlocks.loadJournal();
         if (pendingTemp > 0) {
             getSLF4JLogger().info("Queued {} temporary block(s) from recovery journal for ChunkLoad restoration.", pendingTemp);
         }
-        this.privateVisuals = new PrivateVisualService(this, scheduler, rules.maxPrivateHighlightsPerViewer());
-        this.worldSandbox = new WorldSandboxService(this, scheduler, combatProtection);
+        this.privateVisuals = ctx.track(new PrivateVisualService(this, scheduler, rules.maxPrivateHighlightsPerViewer()));
+        this.worldSandbox = ctx.track(new WorldSandboxService(this, scheduler, combatProtection));
         this.worldSandbox.setOnLinksUsed(this::ensureWorldSandboxListener);
         syncSandboxListeners(snap);
 
@@ -282,6 +290,7 @@ public final class AetherWeavePlugin extends JavaPlugin implements AetherWeaveAp
         this.noveltyXp = new NoveltyXpTracker();
         applyAntiExploitConfig(dataDir.resolve("config.yml"));
         this.tracer = new WeaveTraceRecorder(256);
+        ctx.onClose(tracer::clearAll);
         this.hostServices = new HostWeaveServices(
                 this, scheduler, playerManager,
                 blockProtection, combatProtection, managedBlocks, placedBlocks,
@@ -301,7 +310,6 @@ public final class AetherWeavePlugin extends JavaPlugin implements AetherWeaveAp
         ReadyWindowTracker readyTracker = new ReadyWindowTracker(hud, () -> messages);
         pipelineRunner.setAdvancementSignals(advancementSignals);
         this.chargeMachine = new ChargeStateMachine(scheduler, playerManager, pipelineRunner, hud, () -> messages);
-        applyHudConfig(dataDir.resolve("config.yml"));
         ToggleController toggleController = new ToggleController(playerManager, pipelineRunner);
         hostServices.setToggleStopHandler(toggleController::stopTogglesForSkill);
         MidairJumpGuard midairGuard = new MidairJumpGuard(playerManager, snapshotRef::get);
@@ -313,17 +321,18 @@ public final class AetherWeavePlugin extends JavaPlugin implements AetherWeaveAp
                 placedBlocks, tempBlocks, worldSandbox, smeltResolver,
                 chargeMachine, midairGuard, snapshotRef::get
         );
-        this.triggerDispatcher = new TriggerDispatcher(
+        this.triggerDispatcher = ctx.track(new TriggerDispatcher(
                 this, strandRegistry, playerManager, pipelineRunner,
                 readyTracker, chargeMachine, toggleController, midairGuard, xpRouter,
                 worldSandbox, eventHub, builtinChannels, eventMapper, snapshotRef::get
-        );
+        ));
         playerManager.setCompiledChangeHook(eventHub::updatePlayerDemand);
         playerManager.setSkillXpGainSink(triggerDispatcher);
         playerManager.setCombatCheckHook(hostServices::isInCombat);
         playerManager.setRewindClearHook(rewindBuffer::clear);
         playerManager.setToggleCleanupHook(triggerDispatcher::stopUnequippedToggles);
         TriggerDispatcher.BindSummary bindSummary = triggerDispatcher.rebindAll(snap, compileSupportRef.get());
+        this.bootBindSummary = bindSummary;
 
         playerManager.setPulseHook((p, session) -> {
             if (session.compiled() != null && session.compiled().needsHistoryRewind()) {
@@ -344,68 +353,56 @@ public final class AetherWeavePlugin extends JavaPlugin implements AetherWeaveAp
             if (noveltyXp != null) noveltyXp.forgetPlayer(p.getUniqueId());
         });
         uiHost.setPreviewCastHandler(this::handlePreviewCast);
+    }
 
-        // Wire Phase 3 Loom 2.0 services: Stance Casting, Physical Rune Items, Rune Forge, Physical Loom Block & CE Reload
-        this.castingStance = new CastingStanceManager(playerManager, triggerDispatcher, hud, snapshotRef::get, () -> messages);
+    private TriggerDispatcher.BindSummary bootBindSummary;
+
+    private void startLoom(ModuleContext ctx) {
+        Path dataDir = getDataFolder().toPath();
+        WeaveRegistrySnapshot snap = snapshotRef.get();
+        this.castingStance = ctx.track(new CastingStanceManager(playerManager, triggerDispatcher, hud, snapshotRef::get, () -> messages));
         this.runeItems = new RuneItemService(this, playerManager, hud, snapshotRef::get, () -> messages);
         this.runeForge = new RuneForgeService(playerManager, runeItems);
         this.runeForge.setAdvancementSignals(advancementSignals);
         this.loomBlockListener = new LoomBlockListener(p -> uiHost.openLoom(p));
         uiHost.attachLoomServices(runeItems, runeForge, castingStance);
-        applyHudConfig(dataDir.resolve("config.yml"));
-        getServer().getPluginManager().registerEvents(castingStance, this);
-        getServer().getPluginManager().registerEvents(runeItems, this);
-        getServer().getPluginManager().registerEvents(loomBlockListener, this);
-        this.customReloadHandle = CustomContentReloadBridge.attach(this, _ -> WeaveTextHelper.clearIconCache());
+        applyHudConfig(dataDir.resolve("config.yml")); // Single consolidated HUD config pass!
+        ctx.registerListener(castingStance);
+        ctx.registerListener(runeItems);
+        ctx.registerListener(loomBlockListener);
+        this.customReloadHandle = ctx.track(CustomContentReloadBridge.attach(this, _ -> WeaveTextHelper.clearIconCache()));
 
-        this.placeholderHook = new WeavePlaceholderHook(this, playerManager, snapshotRef::get, castingStance, noveltyXp);
+        this.placeholderHook = ctx.track(new WeavePlaceholderHook(this, playerManager, snapshotRef::get, castingStance, noveltyXp));
 
         registerCommands();
 
-        // Auto-export JSON Schemas on boot for instant IDE autocompletion
         try {
             exportSchemas();
         } catch (IOException ex) {
             getSLF4JLogger().warn("Could not auto-export .schema files: {}", ex.getMessage());
         }
 
-        // Periodic batched dirty flush & TPS-adaptive FxBudget updates
         long saveSec = snap.settings().autoSaveSeconds();
-        scheduler.runAsyncTimer(_ -> playerManager.flushDirtyBatchAsync(256), saveSec, saveSec, TimeUnit.SECONDS);
-        scheduler.runAsyncTimer(_ -> refreshFxBudgetFromTps(), 5L, 5L, TimeUnit.SECONDS);
+        ctx.scheduler().runAsyncTimer(_ -> playerManager.flushDirtyBatchAsync(256), saveSec, saveSec, TimeUnit.SECONDS);
+        ctx.scheduler().runAsyncTimer(_ -> refreshFxBudgetFromTps(), 5L, 5L, TimeUnit.SECONDS);
 
-        // Load already-online players (hot plugman/reload resilience)
         for (Player p : Bukkit.getOnlinePlayers()) {
             playerManager.loadOnlinePlayer(p);
         }
 
-        getServer().getServicesManager().register(AetherWeaveApi.class, this, this, ServicePriority.Normal);
+        ctx.registerService(AetherWeaveApi.class, this, ServicePriority.Normal);
+        ctx.registerDiagnostics("engine", () -> {
+            WeaveRegistrySnapshot cur = snapshotRef.get();
+            return Map.of(
+                    "disciplines", cur == null ? 0 : cur.disciplines().size(),
+                    "skills", cur == null ? 0 : cur.skills().size(),
+                    "augments", cur == null ? 0 : cur.augments().size(),
+                    "addons", bootAddonPacks
+            );
+        });
         getSLF4JLogger().info("AetherWeave enabled: {} disciplines, {} skills, {} augments, {} event channel(s), {} addon pack(s) ({} trigger adapter(s)), {} mapped event(s).",
                 snap.disciplines().size(), snap.skills().size(), snap.augments().size(),
-                bindSummary.bukkitChannels(), addonPacks, bindSummary.addonAdapters(), bindSummary.mappedEvents());
-    }
-
-    @Override
-    public void onDisable() {
-        getServer().getServicesManager().unregisterAll(this);
-        if (placeholderHook != null) placeholderHook.close();
-        if (castingStance != null) castingStance.close();
-        if (customReloadHandle != null) customReloadHandle.close();
-        if (triggerDispatcher != null) triggerDispatcher.close();
-        if (tempBlocks != null) tempBlocks.close();
-        if (privateVisuals != null) privateVisuals.close();
-        if (worldSandbox != null) worldSandbox.close();
-        if (decoyService != null) decoyService.close();
-        if (uiHost != null) uiHost.close();
-        if (playerManager != null) playerManager.close();
-        if (advTracker != null) advTracker.close();
-        if (hud != null) hud.close();
-        if (tracer != null) tracer.clearAll();
-        if (rewindBuffer != null) rewindBuffer.clearAll();
-        if (scheduler != null) scheduler.close();
-        if (addonLoader != null) addonLoader.close();
-        if (storage != null) storage.close();
-        AetherServiceHub.closePluginScope(this);
+                bootBindSummary.bukkitChannels(), bootAddonPacks, bootBindSummary.addonAdapters(), bootBindSummary.mappedEvents());
     }
 
     public ReloadReport reloadAll() {
