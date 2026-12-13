@@ -1,9 +1,14 @@
 package com.aether.weave.plugin;
 
-import com.aether.config.diagnostic.ConfigDiagnostics;
-import com.aether.config.node.ConfigNode;
+import com.aether.config.annotation.Default;
+import com.aether.config.annotation.Key;
+import com.aether.config.bind.NamingStrategy;
+import com.aether.config.bind.SyncMode;
+import com.aether.config.bind.UnknownKeyPolicy;
+import com.aether.config.core.ConfigManager;
 import com.aether.config.yaml.YamlFormat;
 import com.aether.database.DatabaseConfig;
+import com.aether.hook.hud.ExternalHudDetector;
 import com.aether.weave.engine.antiexploit.AntiExploitEngine;
 import com.aether.weave.engine.compile.UnitParser;
 import com.aether.weave.plugin.loom.CastingStanceManager;
@@ -14,14 +19,11 @@ import com.aether.weave.plugin.ui.HudCompositor;
 import com.aether.weave.plugin.ui.PacketEventsHudBridge;
 import com.aether.weave.plugin.ui.WeaveMenuAndDialogHost;
 import net.kyori.adventure.bossbar.BossBar;
-import org.bukkit.Bukkit;
 import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.Reader;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -29,10 +31,83 @@ import java.util.Locale;
 import java.util.function.Function;
 
 /**
- * Single-pass loader for {@code config.yml} sections (database, anti-exploit, HUD, Loom)
- * and default resource extraction, keeping {@link WeaveRuntimeBootstrap} concise.
+ * Declarative {@code aether-config} record-bound loader for {@code config.yml} sections
+ * (database, anti-exploit, HUD, Loom) and default resource extraction.
  */
 final class WeaveConfigLoader {
+
+    private static final ConfigManager CONFIG_MANAGER = ConfigManager.builder()
+            .format(YamlFormat.create())
+            .naming(NamingStrategy.KEBAB_CASE)
+            .unknownKeys(UnknownKeyPolicy.IGNORE)
+            .syncMode(SyncMode.READ_ONLY)
+            .strictMode(false)
+            .build();
+
+    public record DatabaseRaw(
+            @Default("SQLITE") String type,
+            @Default("data/storage.db") String file,
+            @Default("127.0.0.1") String host,
+            @Default("3306") int port,
+            @Default("aetherweave") String database,
+            @Default("root") String username,
+            @Default("") String password,
+            @Key("table-prefix") @Default("weave_") String tablePrefix,
+            @Key("max-pool-size") @Default("8") int maxPoolSize
+    ) {}
+
+    public record AntiExploitRaw(
+            @Key("chunk-soft-cap-xp") @Default("1200.0") double chunkSoftCapXp,
+            @Key("chunk-min-multiplier") @Default("0.40") double chunkMinMultiplier,
+            @Key("stationary-threshold") @Default("40") int stationaryThreshold,
+            @Key("stationary-multiplier") @Default("0.50") double stationaryMultiplier
+    ) {}
+
+    public record ChargeBarRaw(
+            @Default("10") int length,
+            @Key("filled-char") @Default("█") String filledChar,
+            @Key("empty-char") @Default("░") String emptyChar,
+            @Key("filled-color") @Default("<#fbbf24>") String filledColor,
+            @Key("empty-color") @Default("<#334155>") String emptyColor
+    ) {}
+
+    public record HudRaw(
+            @Key("idle-actionbar-enabled") @Default("true") boolean idleActionbarEnabled,
+            @Key("xp-bossbar-enabled") @Default("true") boolean xpBossbarEnabled,
+            @Key("xp-bossbar-duration-ticks") @Default("60") long xpBossbarDurationTicks,
+            @Key("idle-hide-when-full-after") @Nullable String idleHideWhenFullAfter,
+            @Key("xp-bossbar-overlay") @Nullable String xpBossbarOverlay,
+            @Key("actionbar-min-interval") @Nullable String actionbarMinInterval,
+            @Key("actionbar-keep-alive") @Nullable String actionbarKeepAlive,
+            @Key("actionbar-external-pause") @Nullable String actionbarExternalPause,
+            @Key("xp-bossbar-min-interval") @Nullable String xpBossbarMinInterval,
+            @Key("title-dedup-window") @Nullable String titleDedupWindow,
+            @Key("external-actionbar-manager") @Default("auto") String externalActionbarManager,
+            @Key("stance-display") @Nullable String stanceDisplay,
+            @Key("charge-bar") @Nullable ChargeBarRaw chargeBar
+    ) {}
+
+    public record LoomCellIconsRaw(
+            @Nullable String locked,
+            @Nullable String empty,
+            @Nullable String energized,
+            @Nullable String hub,
+            @Nullable String overload,
+            @Nullable String preview
+    ) {}
+
+    public record LoomRaw(
+            @Nullable List<String> blocks,
+            @Key("dust-item") @Nullable String dustItem,
+            @Key("cell-icons") @Nullable LoomCellIconsRaw cellIcons
+    ) {}
+
+    public record RootFileConfig(
+            @Nullable DatabaseRaw database,
+            @Key("anti-exploit") @Nullable AntiExploitRaw antiExploit,
+            @Nullable HudRaw hud,
+            @Nullable LoomRaw loom
+    ) {}
 
     record AntiExploitSettings(
             double chunkSoftCapXp,
@@ -173,15 +248,15 @@ final class WeaveConfigLoader {
 
     static LoadedConfig load(Path configFile) {
         if (!Files.isRegularFile(configFile)) return LoadedConfig.DEFAULTS;
-        try (Reader r = Files.newBufferedReader(configFile, StandardCharsets.UTF_8)) {
-            ConfigNode.MapNode root = YamlFormat.create().parse("config.yml", r, new ConfigDiagnostics());
+        try {
+            RootFileConfig raw = CONFIG_MANAGER.load(RootFileConfig.class, configFile).get();
             return new LoadedConfig(
-                    parseDatabase(root),
-                    parseAntiExploit(root),
-                    parseHud(root),
-                    parseLoom(root)
+                    toDatabaseConfig(raw.database()),
+                    toAntiExploit(raw.antiExploit()),
+                    toHud(raw.hud()),
+                    toLoom(raw.loom())
             );
-        } catch (IOException ex) {
+        } catch (RuntimeException ex) {
             return LoadedConfig.DEFAULTS;
         }
     }
@@ -219,121 +294,72 @@ final class WeaveConfigLoader {
         return switch (rawMode.trim().toLowerCase(Locale.ROOT)) {
             case "force", "true", "on" -> true;
             case "off", "false", "none" -> false;
-            default -> hud.isExternalHudManaged()
-                    || (Bukkit.getServer() != null && (Bukkit.getPluginManager().isPluginEnabled("CustomNameplates")
-                    || Bukkit.getPluginManager().isPluginEnabled("BetterHud")));
+            default -> hud.isExternalHudManaged() || ExternalHudDetector.isExternalHudPresent();
         };
     }
 
-    private static DatabaseConfig parseDatabase(ConfigNode.MapNode root) {
-        DatabaseConfig base = DatabaseConfig.sqlite("data/storage.db", "weave_");
-        if (!(root.child("database") instanceof ConfigNode.MapNode dm)) return base;
-        String type = str(dm, "type", "SQLITE");
-        String file = str(dm, "file", "data/storage.db");
-        String host = str(dm, "host", "127.0.0.1");
-        int port = intVal(dm, "port", 3306);
-        String database = str(dm, "database", "aetherweave");
-        String user = str(dm, "username", "root");
-        String pass = str(dm, "password", "");
-        String prefix = str(dm, "table-prefix", "weave_");
-        int pool = intVal(dm, "max-pool-size", 8);
-        return new DatabaseConfig(type, file, host, port, database, user, pass, prefix, false, true, pool, 600);
-    }
-
-    private static AntiExploitSettings parseAntiExploit(ConfigNode.MapNode root) {
-        if (!(root.child("anti-exploit") instanceof ConfigNode.MapNode am)) {
-            return AntiExploitSettings.DEFAULTS;
-        }
-        return new AntiExploitSettings(
-                doubleVal(am, "chunk-soft-cap-xp", 1200.0),
-                doubleVal(am, "chunk-min-multiplier", 0.40),
-                intVal(am, "stationary-threshold", 40),
-                doubleVal(am, "stationary-multiplier", 0.50)
+    private static DatabaseConfig toDatabaseConfig(@Nullable DatabaseRaw dm) {
+        if (dm == null) return DatabaseConfig.sqlite("data/storage.db", "weave_");
+        return new DatabaseConfig(
+                dm.type() != null ? dm.type() : "SQLITE",
+                dm.file() != null ? dm.file() : "data/storage.db",
+                dm.host() != null ? dm.host() : "127.0.0.1",
+                dm.port(),
+                dm.database() != null ? dm.database() : "aetherweave",
+                dm.username() != null ? dm.username() : "root",
+                dm.password() != null ? dm.password() : "",
+                dm.tablePrefix() != null ? dm.tablePrefix() : "weave_",
+                false, true, dm.maxPoolSize(), 600
         );
     }
 
-    private static HudSettings parseHud(ConfigNode.MapNode root) {
-        if (!(root.child("hud") instanceof ConfigNode.MapNode hm)) {
-            return HudSettings.ABSENT;
-        }
-        boolean idle = boolVal(hm, "idle-actionbar-enabled", true);
-        boolean bb = boolVal(hm, "xp-bossbar-enabled", true);
-        long dur = longVal(hm, "xp-bossbar-duration-ticks", 60L);
-        long hideAfterMs = millisVal(hm, "idle-hide-when-full-after", 3000L);
-        BossBar.Overlay overlay = HudCompositor.parseOverlay(optStr(hm, "xp-bossbar-overlay"));
-        long abMinMs = millisVal(hm, "actionbar-min-interval", HudCompositor.DEFAULT_ACTIONBAR_MIN_INTERVAL_MS);
-        long abKeepAliveMs = millisVal(hm, "actionbar-keep-alive", HudCompositor.DEFAULT_ACTIONBAR_KEEP_ALIVE_MS);
-        long abExternalPauseMs = millisVal(hm, "actionbar-external-pause", HudCompositor.DEFAULT_EXTERNAL_PAUSE_MS);
-        long bbMinMs = millisVal(hm, "xp-bossbar-min-interval", HudCompositor.DEFAULT_BOSSBAR_MIN_INTERVAL_MS);
-        long titleDedupMs = millisVal(hm, "title-dedup-window", HudCompositor.DEFAULT_TITLE_DEDUP_WINDOW_MS);
-        String extMgr = str(hm, "external-actionbar-manager", "auto");
-        String stanceDisp = optStr(hm, "stance-display");
-        ChargeBarSettings chargeBar = null;
-        if (hm.child("charge-bar") instanceof ConfigNode.MapNode cb) {
-            chargeBar = new ChargeBarSettings(
-                    intVal(cb, "length", 10),
-                    str(cb, "filled-char", "█"),
-                    str(cb, "empty-char", "░"),
-                    str(cb, "filled-color", "<#fbbf24>"),
-                    str(cb, "empty-color", "<#334155>")
-            );
-        }
-        return new HudSettings(true, idle, bb, dur, hideAfterMs, overlay, abMinMs, abKeepAliveMs,
-                abExternalPauseMs, bbMinMs, titleDedupMs, extMgr, stanceDisp, chargeBar);
+    private static AntiExploitSettings toAntiExploit(@Nullable AntiExploitRaw am) {
+        if (am == null) return AntiExploitSettings.DEFAULTS;
+        return new AntiExploitSettings(
+                am.chunkSoftCapXp(),
+                am.chunkMinMultiplier(),
+                am.stationaryThreshold(),
+                am.stationaryMultiplier()
+        );
     }
 
-    private static LoomSettings parseLoom(ConfigNode.MapNode root) {
-        if (!(root.child("loom") instanceof ConfigNode.MapNode lm)) {
-            return LoomSettings.EMPTY;
-        }
-        List<String> blocks = null;
-        if (lm.child("blocks") instanceof ConfigNode.ListNode bl) {
-            blocks = bl.elements().stream()
-                    .map(n -> n.rawValue() != null ? n.rawValue().toString() : "")
-                    .toList();
-        }
-        String dust = optStr(lm, "dust-item");
-        LoomCellIcons icons = null;
-        if (lm.child("cell-icons") instanceof ConfigNode.MapNode ci) {
-            icons = new LoomCellIcons(
-                    optStr(ci, "locked"),
-                    optStr(ci, "empty"),
-                    optStr(ci, "energized"),
-                    optStr(ci, "hub"),
-                    optStr(ci, "overload"),
-                    optStr(ci, "preview")
-            );
-        }
-        return new LoomSettings(blocks, dust, icons);
+    private static HudSettings toHud(@Nullable HudRaw hm) {
+        if (hm == null) return HudSettings.ABSENT;
+        ChargeBarSettings chargeBar = hm.chargeBar() == null ? null : new ChargeBarSettings(
+                hm.chargeBar().length(),
+                hm.chargeBar().filledChar() != null ? hm.chargeBar().filledChar() : "█",
+                hm.chargeBar().emptyChar() != null ? hm.chargeBar().emptyChar() : "░",
+                hm.chargeBar().filledColor() != null ? hm.chargeBar().filledColor() : "<#fbbf24>",
+                hm.chargeBar().emptyColor() != null ? hm.chargeBar().emptyColor() : "<#334155>"
+        );
+        return new HudSettings(
+                true,
+                hm.idleActionbarEnabled(),
+                hm.xpBossbarEnabled(),
+                hm.xpBossbarDurationTicks(),
+                UnitParser.parseMillis(hm.idleHideWhenFullAfter(), 3000L),
+                HudCompositor.parseOverlay(hm.xpBossbarOverlay()),
+                UnitParser.parseMillis(hm.actionbarMinInterval(), HudCompositor.DEFAULT_ACTIONBAR_MIN_INTERVAL_MS),
+                UnitParser.parseMillis(hm.actionbarKeepAlive(), HudCompositor.DEFAULT_ACTIONBAR_KEEP_ALIVE_MS),
+                UnitParser.parseMillis(hm.actionbarExternalPause(), HudCompositor.DEFAULT_EXTERNAL_PAUSE_MS),
+                UnitParser.parseMillis(hm.xpBossbarMinInterval(), HudCompositor.DEFAULT_BOSSBAR_MIN_INTERVAL_MS),
+                UnitParser.parseMillis(hm.titleDedupWindow(), HudCompositor.DEFAULT_TITLE_DEDUP_WINDOW_MS),
+                hm.externalActionbarManager() != null ? hm.externalActionbarManager() : "auto",
+                hm.stanceDisplay(),
+                chargeBar
+        );
     }
 
-    private static String str(ConfigNode.MapNode map, String key, String def) {
-        return map.child(key) instanceof ConfigNode.ScalarNode s && s.value() != null ? s.value().toString() : def;
-    }
-
-    private static @Nullable String optStr(ConfigNode.MapNode map, String key) {
-        return map.child(key) instanceof ConfigNode.ScalarNode s && s.value() != null ? s.value().toString() : null;
-    }
-
-    private static boolean boolVal(ConfigNode.MapNode map, String key, boolean def) {
-        return map.child(key) instanceof ConfigNode.ScalarNode s && s.value() != null
-                ? Boolean.parseBoolean(s.value().toString())
-                : def;
-    }
-
-    private static int intVal(ConfigNode.MapNode map, String key, int def) {
-        return map.child(key) instanceof ConfigNode.ScalarNode s && s.value() instanceof Number n ? n.intValue() : def;
-    }
-
-    private static long longVal(ConfigNode.MapNode map, String key, long def) {
-        return map.child(key) instanceof ConfigNode.ScalarNode s && s.value() instanceof Number n ? n.longValue() : def;
-    }
-
-    private static double doubleVal(ConfigNode.MapNode map, String key, double def) {
-        return map.child(key) instanceof ConfigNode.ScalarNode s && s.value() instanceof Number n ? n.doubleValue() : def;
-    }
-
-    private static long millisVal(ConfigNode.MapNode map, String key, long def) {
-        return map.child(key) instanceof ConfigNode.ScalarNode s ? UnitParser.parseMillis(s.value(), def) : def;
+    private static LoomSettings toLoom(@Nullable LoomRaw lm) {
+        if (lm == null) return LoomSettings.EMPTY;
+        LoomCellIcons icons = lm.cellIcons() == null ? null : new LoomCellIcons(
+                lm.cellIcons().locked(),
+                lm.cellIcons().empty(),
+                lm.cellIcons().energized(),
+                lm.cellIcons().hub(),
+                lm.cellIcons().overload(),
+                lm.cellIcons().preview()
+        );
+        return new LoomSettings(lm.blocks(), lm.dustItem(), icons);
     }
 }
