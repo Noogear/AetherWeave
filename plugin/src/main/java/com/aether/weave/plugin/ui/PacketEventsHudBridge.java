@@ -1,12 +1,12 @@
 package com.aether.weave.plugin.ui;
 
+import com.aether.packet.AetherNettyIngress;
 import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.event.PacketListenerAbstract;
 import com.github.retrooper.packetevents.event.PacketListenerCommon;
 import com.github.retrooper.packetevents.event.PacketListenerPriority;
 import com.github.retrooper.packetevents.event.PacketSendEvent;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType.Play.Server;
-import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerActionBar;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSetTitleSubtitle;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSetTitleText;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSetTitleTimes;
@@ -22,11 +22,11 @@ import java.util.UUID;
 /**
  * Optional PacketEvents {@link HudCompositor.Transport} providing:
  * <ul>
- *   <li>Silent ActionBar dispatch ({@code sendPacketSilently}) so AetherWeave never trips its own pause listener.</li>
  *   <li>Zero-allocation outbound {@code ACTION_BAR} / overlay {@code SYSTEM_CHAT_MESSAGE} detection writing a single
  *       volatile timestamp on {@link HudCompositor} to yield cleanly to external plugins.</li>
  *   <li>Delta Title packet emission skipping unchanged {@code SetTitleTimes} and already-empty {@code SetTitleSubtitle} packets.</li>
  * </ul>
+ * <p>Silent ActionBar packet dispatch is centralized in AetherLib's {@link com.aether.packet.hud.HudArbitrator}.
  */
 public final class PacketEventsHudBridge extends PacketListenerAbstract implements HudCompositor.Transport {
 
@@ -35,6 +35,7 @@ public final class PacketEventsHudBridge extends PacketListenerAbstract implemen
     private volatile boolean active = true;
     private volatile boolean externalActionBarManager;
     private volatile @Nullable PacketListenerCommon handle;
+    private final Object listenerLock = new Object();
 
     private PacketEventsHudBridge(HudCompositor hud, Logger logger) {
         super(PacketListenerPriority.MONITOR);
@@ -49,6 +50,36 @@ public final class PacketEventsHudBridge extends PacketListenerAbstract implemen
      */
     public void setExternalActionBarManager(boolean enabled) {
         this.externalActionBarManager = enabled;
+        if (enabled) {
+            detachListener();
+        } else if (active) {
+            attachListener();
+        }
+    }
+
+    private void attachListener() {
+        synchronized (listenerLock) {
+            if (handle != null) return;
+            try {
+                var api = PacketEvents.getAPI();
+                if (api == null || !api.isLoaded()) return;
+                handle = api.getEventManager().registerListener(this);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private void detachListener() {
+        synchronized (listenerLock) {
+            PacketListenerCommon registered = this.handle;
+            this.handle = null;
+            if (registered == null) return;
+            try {
+                var api = PacketEvents.getAPI();
+                if (api != null) api.getEventManager().unregisterListener(registered);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     public boolean isExternalActionBarManager() {
@@ -60,6 +91,7 @@ public final class PacketEventsHudBridge extends PacketListenerAbstract implemen
         try {
             var api = PacketEvents.getAPI();
             if (api == null || !api.isLoaded()) return null;
+            if (hud.isExternalHudManaged()) return null;
             PacketEventsHudBridge bridge = new PacketEventsHudBridge(hud, logger);
             bridge.handle = api.getEventManager().registerListener(bridge);
             hud.setTransport(bridge);
@@ -70,9 +102,22 @@ public final class PacketEventsHudBridge extends PacketListenerAbstract implemen
         }
     }
 
+    private static boolean isSystemChatOverlayFast(PacketSendEvent event) {
+        var lastWrapper = event.getLastUsedWrapper();
+        if (lastWrapper instanceof WrapperPlayServerSystemChatMessage existing) {
+            return existing.isOverlay();
+        }
+        Object buf = event.getByteBuf();
+        if (buf instanceof io.netty.buffer.ByteBuf nettyBuf) {
+            int wi = nettyBuf.writerIndex();
+            return wi > nettyBuf.readerIndex() && nettyBuf.getByte(wi - 1) != 0;
+        }
+        return new WrapperPlayServerSystemChatMessage(event).isOverlay();
+    }
+
     @Override
     public void onPacketSend(PacketSendEvent event) {
-        if (!active || externalActionBarManager) return;
+        if (!active || externalActionBarManager || event.isCancelled()) return;
         var type = event.getPacketType();
         if (type == Server.ACTION_BAR) {
             var user = event.getUser();
@@ -82,7 +127,7 @@ public final class PacketEventsHudBridge extends PacketListenerAbstract implemen
             }
         } else if (type == Server.SYSTEM_CHAT_MESSAGE) {
             try {
-                if (new WrapperPlayServerSystemChatMessage(event).isOverlay()) {
+                if (isSystemChatOverlayFast(event)) {
                     var user = event.getUser();
                     UUID uuid = user != null ? user.getUUID() : null;
                     if (uuid != null) {
@@ -97,21 +142,7 @@ public final class PacketEventsHudBridge extends PacketListenerAbstract implemen
 
     @Override
     public void sendActionBar(Player player, Component content) {
-        if (!active || externalActionBarManager || !player.isOnline()) {
-            HudCompositor.Transport.BUKKIT.sendActionBar(player, content);
-            return;
-        }
-        try {
-            var api = PacketEvents.getAPI();
-            if (api == null) {
-                HudCompositor.Transport.BUKKIT.sendActionBar(player, content);
-                return;
-            }
-            api.getPlayerManager().sendPacketSilently(player, new WrapperPlayServerActionBar(content));
-        } catch (Throwable ex) {
-            disable("Failed sending silent ActionBar packet", ex);
-            HudCompositor.Transport.BUKKIT.sendActionBar(player, content);
-        }
+        HudCompositor.Transport.BUKKIT.sendActionBar(player, content);
     }
 
     @Override
@@ -140,19 +171,19 @@ public final class PacketEventsHudBridge extends PacketListenerAbstract implemen
             return;
         }
         try {
-            var api = PacketEvents.getAPI();
-            if (api == null) {
+            var user = AetherNettyIngress.user(player.getUniqueId());
+            if (user == null) {
                 HudCompositor.Transport.BUKKIT.sendTitle(player, main, subtitle, fadeInTicks, stayTicks, fadeOutTicks, sendTimes, sendSubtitle);
                 return;
             }
-            var pm = api.getPlayerManager();
             if (sendTimes) {
-                pm.sendPacketSilently(player, new WrapperPlayServerSetTitleTimes(fadeInTicks, stayTicks, fadeOutTicks));
+                user.writePacketSilently(new WrapperPlayServerSetTitleTimes(fadeInTicks, stayTicks, fadeOutTicks));
             }
             if (sendSubtitle) {
-                pm.sendPacketSilently(player, new WrapperPlayServerSetTitleSubtitle(subtitle));
+                user.writePacketSilently(new WrapperPlayServerSetTitleSubtitle(subtitle));
             }
-            pm.sendPacketSilently(player, new WrapperPlayServerSetTitleText(main));
+            user.writePacketSilently(new WrapperPlayServerSetTitleText(main));
+            user.flushPackets();
         } catch (Throwable ex) {
             disable("Failed sending delta Title packets", ex);
             HudCompositor.Transport.BUKKIT.sendTitle(player, main, subtitle, fadeInTicks, stayTicks, fadeOutTicks, sendTimes, sendSubtitle);
@@ -169,16 +200,6 @@ public final class PacketEventsHudBridge extends PacketListenerAbstract implemen
     @Override
     public void close() {
         active = false;
-        PacketListenerCommon registered = this.handle;
-        this.handle = null;
-        if (registered != null) {
-            try {
-                var api = PacketEvents.getAPI();
-                if (api != null) {
-                    api.getEventManager().unregisterListener(registered);
-                }
-            } catch (Throwable ignored) {
-            }
-        }
+        detachListener();
     }
 }

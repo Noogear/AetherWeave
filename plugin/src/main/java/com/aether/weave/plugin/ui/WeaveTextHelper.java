@@ -5,7 +5,6 @@ import com.aether.item.CustomItemRegistry;
 import com.aether.item.GuiItemSpec;
 import com.aether.packet.PacketItemFactory;
 import com.aether.text.AetherText;
-import com.aether.text.TagArgs;
 import com.aether.text.placeholder.CompiledPlaceholderTemplate;
 import com.aether.text.placeholder.ExternalPlaceholderBackend;
 import com.aether.weave.api.model.DisplayMeta;
@@ -59,8 +58,7 @@ public final class WeaveTextHelper {
 
     public static Component render(MessageBundle messages, @Nullable Locale locale, @Nullable String raw, TagResolver... resolvers) {
         String markup = messages.resolveMarkup(locale, raw);
-        String normalized = MessageBundle.normalizePlaceholders(markup);
-        return AetherText.renderNoItalic(locale, normalized, TagArgs.combine(resolvers));
+        return AetherText.renderNoItalic(locale, markup, resolvers);
     }
 
     /** Renders markup with safe lock-free PlaceholderAPI resolution when tokens are present. */
@@ -72,13 +70,13 @@ public final class WeaveTextHelper {
             TagResolver... resolvers
     ) {
         Locale locale = viewer != null ? messages.resolveLocale(viewer) : null;
-        String normalized = MessageBundle.normalizePlaceholders(messages.resolveMarkup(locale, raw));
-        if (viewer != null && CompiledPlaceholderTemplate.hasPotentialToken(normalized)) {
+        String markup = messages.resolveMarkup(locale, raw);
+        if (viewer != null && CompiledPlaceholderTemplate.hasPotentialToken(markup)) {
             OfflinePlayer owner = ownerEntity instanceof OfflinePlayer op ? op : viewer;
-            return messages.renderExternal(owner, viewer, normalized, resolvers)
+            return messages.renderExternal(owner, viewer, markup, resolvers)
                     .decorationIfAbsent(TextDecoration.ITALIC, TextDecoration.State.FALSE);
         }
-        return AetherText.renderNoItalic(locale, normalized, TagArgs.combine(resolvers));
+        return AetherText.renderNoItalic(locale, markup, resolvers);
     }
 
     public static Component renderForPlayer(MessageBundle messages, @Nullable Player viewer, @Nullable String raw, TagResolver... resolvers) {
@@ -133,10 +131,24 @@ public final class WeaveTextHelper {
             DisplayMeta display,
             @Nullable Player viewer
     ) {
+        return buildPacketIcon(itemFactory, display, viewer, null);
+    }
+
+    public static com.github.retrooper.packetevents.protocol.item.ItemStack buildPacketIcon(
+            PacketItemFactory itemFactory,
+            DisplayMeta display,
+            @Nullable Player viewer,
+            @Nullable WeaveIconCache iconCache
+    ) {
         if (CustomItemRegistry.hasPrefix(display.icon())) {
-            ItemStack custom = CustomItemRegistry.build(display.icon());
-            if (custom != null && !custom.getType().isAir()) {
-                return io.github.retrooper.packetevents.util.SpigotConversionUtil.fromBukkitItemStack(custom);
+            if (iconCache != null) {
+                var cached = iconCache.packetCustomIcon(display.icon());
+                if (cached != null) return cached;
+            } else {
+                ItemStack custom = CustomItemRegistry.build(display.icon());
+                if (custom != null && !custom.getType().isAir()) {
+                    return io.github.retrooper.packetevents.util.SpigotConversionUtil.fromBukkitItemStack(custom);
+                }
             }
         }
         List<Float> cmdFloats = display.customModelData() != null

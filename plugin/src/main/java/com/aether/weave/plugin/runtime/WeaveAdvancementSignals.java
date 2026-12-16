@@ -1,12 +1,16 @@
 package com.aether.weave.plugin.runtime;
 
+import com.aether.action.ActionKeys;
+import com.aether.action.ActionType;
+import com.aether.action.meta.ParamSpec;
 import com.aether.advancement.AdvancementService;
-import com.aether.advancement.objective.SampleResult;
+import com.aether.objective.SampleResult;
 import com.aether.trigger.TriggerService;
 import com.aether.advancement.config.DeclarativeAdvancementLoader;
 import com.aether.runtime.hub.AetherServiceHub;
 import com.aether.runtime.scheduler.AetherScheduler;
 import com.aether.trigger.bus.TriggerBus;
+import com.aether.trigger.meta.TriggerType;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.model.SkillDefinition;
 import com.aether.weave.api.profile.ProfileModels.SkillProgress;
@@ -40,19 +44,34 @@ public final class WeaveAdvancementSignals {
         var triggers = TriggerService.sharedOrLocal(plugin);
         bus = triggers.bus();
         var channels = bus.registrar(plugin);
-        for (String id : List.of(CAST, LEVEL, RESONANCE, FORGE, RUNES)) channels.declare(id);
+        channels.register(TriggerType.builder(CAST, "weave")
+                .owner("aetherweave").modes(TriggerType.MODE_INCREMENTAL)
+                .facts(Map.of("skill", "string", "aspect", "string", "tier", "number")).build());
+        channels.register(TriggerType.builder(LEVEL, "weave")
+                .owner("aetherweave").modes(TriggerType.MODE_ALL)
+                .extra(ParamSpec.string("skill", false))
+                .facts(Map.of("skill", "string", "aspect", "string", "level", "number")).build());
+        channels.register(TriggerType.builder(RESONANCE, "weave")
+                .owner("aetherweave").modes(TriggerType.MODE_INCREMENTAL)
+                .facts(Map.of("resonance", "string", "count", "number")).build());
+        channels.register(TriggerType.builder(FORGE, "weave")
+                .owner("aetherweave").modes(TriggerType.MODE_INCREMENTAL)
+                .facts(Map.of("rune", "string", "tier", "string")).build());
+        channels.register(TriggerType.builder(RUNES, "weave")
+                .owner("aetherweave").modes(TriggerType.MODE_ALL)
+                .facts(Map.of("count", "number")).build());
         var registry = triggers.actions().registry();
         var hub = AetherServiceHub.forPlugin(plugin);
-        hub.track(plugin, registry.registerPrefixCompiler("weave_rune", raw -> {
+        hub.track(plugin, registry.register(ActionType.reward(ActionKeys.of("aetherweave", "weave_rune"), raw -> {
             var id = WeaveKey.tryParse(raw, WeaveKey.DEFAULT_NAMESPACE);
             if (id == null) throw new IllegalArgumentException("Invalid rune reward: " + raw);
-            return (com.aether.advancement.delivery.ItemReward) ctx -> {
+            return (com.aether.action.delivery.ItemReward) ctx -> {
                 var stack = plugin.runeItems().createTileItem(plugin.snapshot(), id, 1);
                 if (stack == null) throw new IllegalArgumentException("Unknown rune reward: " + id);
                 return stack;
             };
-        }));
-        hub.track(plugin, registry.registerPrefixCompiler("weave_dust", raw -> {
+        }, ParamSpec.string("rune", true))));
+        hub.track(plugin, registry.register(ActionType.reward(ActionKeys.of("aetherweave", "weave_dust"), raw -> {
             int amount = Integer.parseInt(raw);
             if (amount <= 0) throw new IllegalArgumentException("Invalid loom dust reward");
             return ctx -> {
@@ -62,7 +81,7 @@ public final class WeaveAdvancementSignals {
                 players.markDirtyAndRefresh(ctx.player().getUniqueId(), com.aether.weave.engine.runtime.ProfileState.DIRTY_PLAYER);
                 return com.aether.action.ActionResult.CONTINUE;
             };
-        }));
+        }, ParamSpec.integer("amount", true, 10, 1.0, 100000.0))));
         if (engine == null) return;
         hub.track(plugin, engine.messages().mountNamespace("weave", plugin.messages()));
         engine.objectives().registerStateful(plugin, LEVEL, (player, params) -> {

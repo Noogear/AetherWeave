@@ -1,5 +1,10 @@
 package com.aether.weave.plugin.sandbox;
 
+import com.aether.packet.PacketDispatcher;
+import com.aether.packet.ParticleEmitter;
+import com.aether.packet.SpatialViewerTracker;
+import com.aether.packet.WorldSpatialGrid;
+import com.aether.text.ParticleSpec;
 import com.aether.weave.api.model.CuePriority;
 import com.aether.weave.api.model.WeaveSpecs.CueKind;
 import com.aether.weave.api.model.WeaveSpecs.CueSpec;
@@ -14,6 +19,8 @@ import com.aether.weave.api.spi.StrandRuntime.VarScope;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.runtime.FxBudget;
 import com.aether.weave.plugin.ui.HudCompositor;
+import com.github.retrooper.packetevents.protocol.player.User;
+import com.github.retrooper.packetevents.util.Vector3d;
 import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
 import net.kyori.adventure.text.Component;
@@ -32,6 +39,7 @@ import org.jetbrains.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 
 /**
  * Compile-once semantic VFX/SFX cue player gated by {@link FxBudget}.
@@ -93,10 +101,27 @@ public final class CuePlayer {
 
     private final FxBudget budget;
     private final HudCompositor hud;
+    private final @Nullable ParticleEmitter particleEmitter;
+    private final @Nullable SpatialViewerTracker viewerTracker;
 
     public CuePlayer(FxBudget budget, HudCompositor hud) {
+        this(budget, hud, null, null);
+    }
+
+    public CuePlayer(FxBudget budget, HudCompositor hud, @Nullable PacketDispatcher dispatcher) {
+        this(budget, hud, dispatcher, null);
+    }
+
+    public CuePlayer(
+            FxBudget budget,
+            HudCompositor hud,
+            @Nullable PacketDispatcher dispatcher,
+            @Nullable SpatialViewerTracker viewerTracker
+    ) {
         this.budget = budget;
         this.hud = hud;
+        this.particleEmitter = dispatcher != null ? new ParticleEmitter(dispatcher) : null;
+        this.viewerTracker = viewerTracker;
     }
 
     public FxBudget budget() {
@@ -278,6 +303,32 @@ public final class CuePlayer {
         double oy = origin.getY();
         double oz = origin.getZ();
 
+        if (particleEmitter != null && viewerTracker != null) {
+            String particleName = particle.name().toLowerCase(Locale.ROOT);
+            if (particleEmitter.resolveParticleType(particleName) != null) {
+                List<User> viewers = nearbyViewers(world, ox, oy, oz);
+                if (viewers != null && !viewers.isEmpty()) {
+                    if (cc.shape == ParticleShape.POINT) {
+                        double spread = cc.spread.eval(vars);
+                        ParticleSpec spec = packetParticleSpec(particle, particleName, extraData, points, spread, speed);
+                        if (spec != null) {
+                            particleEmitter.emit(viewers, spec, ox, oy + 0.5, oz);
+                            return;
+                        }
+                    } else {
+                        ParticleSpec spec = packetParticleSpec(particle, particleName, extraData, 1, 0.0, speed);
+                        if (spec != null) {
+                            double height = cc.shape == ParticleShape.HELIX ? cc.height.eval(vars) : 0.0;
+                            List<Vector3d> shapePoints = buildShapePoints(
+                                    cc.shape, points, ox, oy, oz, radius, height, origin, endPoint);
+                            particleEmitter.emitAtPoints(viewers, spec, shapePoints);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+
         switch (cc.shape) {
             case RING -> {
                 double step = (Math.PI * 2.0) / points;
@@ -331,6 +382,120 @@ public final class CuePlayer {
                 spawnSafe(world, particle, ox, oy + 0.5, oz, points, spread, spread, spread, speed, extraData);
             }
         }
+    }
+
+    private static @Nullable ParticleSpec packetParticleSpec(
+            Particle particle,
+            String particleName,
+            @Nullable Object extraData,
+            int count,
+            double spread,
+            double speed
+    ) {
+        Class<?> dataType = particle.getDataType();
+        Color dustColor = null;
+        float dustSize = 1.0f;
+        Material blockMaterial = null;
+        if (dataType == Void.class) {
+            // no payload
+        } else if (dataType == Particle.DustOptions.class && extraData instanceof Particle.DustOptions dust) {
+            dustColor = dust.getColor();
+            dustSize = dust.getSize();
+        } else if (dataType == BlockData.class && extraData instanceof BlockData blockData) {
+            blockMaterial = blockData.getMaterial();
+        } else {
+            return null;
+        }
+        return new ParticleSpec(particleName, count, spread, spread, spread, speed, false,
+                dustColor, dustSize, blockMaterial, null);
+    }
+
+    private static List<Vector3d> buildShapePoints(
+            ParticleShape shape,
+            int points,
+            double ox,
+            double oy,
+            double oz,
+            double radius,
+            double height,
+            Location origin,
+            @Nullable Location endPoint
+    ) {
+        List<Vector3d> out = new ArrayList<>(points);
+        switch (shape) {
+            case RING -> {
+                double step = (Math.PI * 2.0) / points;
+                for (int i = 0; i < points; i++) {
+                    double a = i * step;
+                    out.add(new Vector3d(ox + Math.cos(a) * radius, oy + 0.15, oz + Math.sin(a) * radius));
+                }
+            }
+            case HELIX -> {
+                int denom = Math.max(1, points - 1);
+                for (int i = 0; i < points; i++) {
+                    double t = (double) i / denom;
+                    double a = t * Math.PI * 4.0;
+                    out.add(new Vector3d(ox + Math.cos(a) * radius, oy + t * height, oz + Math.sin(a) * radius));
+                }
+            }
+            case SPHERE -> {
+                double golden = Math.PI * (3.0 - Math.sqrt(5.0));
+                int denom = Math.max(1, points - 1);
+                for (int i = 0; i < points; i++) {
+                    double y = 1.0 - (i / (double) denom) * 2.0;
+                    double r = Math.sqrt(Math.max(0.0, 1.0 - y * y));
+                    double theta = golden * i;
+                    out.add(new Vector3d(ox + Math.cos(theta) * r * radius, oy + 1.0 + y * radius,
+                            oz + Math.sin(theta) * r * radius));
+                }
+            }
+            case LINE -> {
+                double toX, toY, toZ;
+                if (endPoint != null) {
+                    toX = endPoint.getX();
+                    toY = endPoint.getY();
+                    toZ = endPoint.getZ();
+                } else {
+                    var dir = origin.getDirection();
+                    double len = Math.max(2.0, radius);
+                    toX = ox + dir.getX() * len;
+                    toY = oy + dir.getY() * len;
+                    toZ = oz + dir.getZ() * len;
+                }
+                int denom = Math.max(1, points - 1);
+                double dx = (toX - ox) / denom;
+                double dy = (toY - oy) / denom;
+                double dz = (toZ - oz) / denom;
+                for (int i = 0; i < points; i++) {
+                    out.add(new Vector3d(ox + dx * i, oy + dy * i, oz + dz * i));
+                }
+            }
+            case POINT -> out.add(new Vector3d(ox, oy + 0.5, oz));
+        }
+        return out;
+    }
+
+    @Nullable List<User> nearbyViewers(World world, double x, double y, double z) {
+        SpatialViewerTracker tracker = this.viewerTracker;
+        if (tracker == null) {
+            return null;
+        }
+        UUID worldId = world.getUID();
+        if (worldId == null) {
+            return List.of();
+        }
+        List<WorldSpatialGrid.ViewerEntry> entries = tracker.queryNearbyViewers(worldId, x, y, z, 32.0);
+        if (entries.isEmpty()) {
+            return List.of();
+        }
+        List<User> users = new ArrayList<>(entries.size());
+        for (int i = 0, size = entries.size(); i < size; i++) {
+            WorldSpatialGrid.ViewerEntry entry = entries.get(i);
+            if (entry != null && entry.user() != null) {
+                users.add(entry.user());
+            }
+        }
+        return users;
     }
 
     private void playSound(CompiledCue cc, Location origin, InvocationContext ctx, VarScope vars) {

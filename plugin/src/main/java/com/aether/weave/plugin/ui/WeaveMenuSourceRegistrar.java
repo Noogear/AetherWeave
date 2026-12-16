@@ -55,19 +55,22 @@ final class WeaveMenuSourceRegistrar {
     private final Supplier<WeaveRegistrySnapshot> snapshotSupplier;
     private final Supplier<Map<WeaveKey, CompiledTree>> treesSupplier;
     private final Supplier<MessageBundle> messagesSupplier;
+    private final WeaveIconCache iconCache;
 
     WeaveMenuSourceRegistrar(
             WeaveMenuAndDialogHost host,
             WeavePlayerManager players,
             Supplier<WeaveRegistrySnapshot> snapshotSupplier,
             Supplier<Map<WeaveKey, CompiledTree>> treesSupplier,
-            Supplier<MessageBundle> messagesSupplier
+            Supplier<MessageBundle> messagesSupplier,
+            WeaveIconCache iconCache
     ) {
         this.host = host;
         this.players = players;
         this.snapshotSupplier = snapshotSupplier;
         this.treesSupplier = treesSupplier;
         this.messagesSupplier = messagesSupplier;
+        this.iconCache = iconCache;
     }
 
     void registerAll(MenuRegistry registry) {
@@ -99,7 +102,7 @@ final class WeaveMenuSourceRegistrar {
                     String brief = disc.display().effectiveLore(true).isEmpty()
                             ? "" : WeaveTextHelper.resolveMarkup(msgs, loc, disc.display().effectiveLore(true).getFirst());
                     return EntryData.builder(parent)
-                            .prototype(WeaveTextHelper.buildBukkitIcon(disc.display(), viewer))
+                            .prototype(WeaveTextHelper.buildBukkitIcon(disc.display(), viewer, iconCache))
                             .attr(WeaveMenuAndDialogHost.KEY_DISCIPLINE, disc.id())
                             .parsedVar("name", WeaveTextHelper.resolveMarkup(msgs, loc, disc.display().name()))
                             .parsedVar("brief", brief)
@@ -155,7 +158,7 @@ final class WeaveMenuSourceRegistrar {
                     int nextCost = lv < max ? LearningTransactionEngine.pointCostForLevel(skill, lv + 1) : 0;
                     int capCost = LearningTransactionEngine.skillCapacityCost(skill, Math.max(1, lv));
 
-                    var icon = WeaveTextHelper.buildBukkitIcon(skill.display(), viewer);
+                    var icon = WeaveTextHelper.buildBukkitIcon(skill.display(), viewer, iconCache);
                     if (lv > 0) icon.editMeta(m -> m.setEnchantmentGlintOverride(true));
                     return EntryData.builder(parent)
                             .prototype(icon)
@@ -292,7 +295,7 @@ final class WeaveMenuSourceRegistrar {
         if (placed.kind() == TileKind.FORM) {
             SkillDefinition sd = snap.skill(placed.tileId());
             var rf = compiled.formsByPos().get(pos);
-            icon = sd != null ? WeaveTextHelper.buildBukkitIcon(sd.display(), viewer) : new ItemStack(Material.BOOK);
+            icon = sd != null ? WeaveTextHelper.buildBukkitIcon(sd.display(), viewer, iconCache) : new ItemStack(Material.BOOK);
             icon.editMeta(m -> m.setEnchantmentGlintOverride(true));
             String rawName = sd != null ? WeaveTextHelper.resolveMarkup(msgs, loc, sd.display().name()) : placed.tileId().asString();
             if (inFocusRange && sd != null) {
@@ -344,7 +347,7 @@ final class WeaveMenuSourceRegistrar {
             AugmentDefinition ad = snap.augment(placed.tileId());
             var rr = compiled.runesByPos().get(pos);
             boolean isFocused = pos.equals(focusPos);
-            icon = ad != null ? WeaveTextHelper.buildBukkitIcon(ad.display(), viewer) : new ItemStack(Material.AMETHYST_SHARD);
+            icon = ad != null ? WeaveTextHelper.buildBukkitIcon(ad.display(), viewer, iconCache) : new ItemStack(Material.AMETHYST_SHARD);
             icon.editMeta(m -> m.setEnchantmentGlintOverride(true));
             int rank = rr != null ? rr.rank() : Math.max(1, s.state().runeRank(placed.tileId()));
             String rawRuneName = ad != null ? ad.rarity().colorTag() + WeaveTextHelper.resolveMarkup(msgs, loc, ad.display().name()) : placed.tileId().asString();
@@ -395,7 +398,7 @@ final class WeaveMenuSourceRegistrar {
         } else {
             ConduitDefinition cd = snap.conduit(placed.tileId());
             var rc = compiled.conduitsByPos().get(pos);
-            icon = cd != null ? WeaveTextHelper.buildBukkitIcon(cd.display(), viewer) : new ItemStack(Material.REPEATER);
+            icon = cd != null ? WeaveTextHelper.buildBukkitIcon(cd.display(), viewer, iconCache) : new ItemStack(Material.REPEATER);
             icon.editMeta(m -> m.setEnchantmentGlintOverride(true));
             String cName = cd != null ? WeaveTextHelper.resolveMarkup(msgs, loc, cd.display().name()) : placed.tileId().asString();
             name = cName + " <#fbbf24>[" + placed.direction().arrow() + "]</#fbbf24>";

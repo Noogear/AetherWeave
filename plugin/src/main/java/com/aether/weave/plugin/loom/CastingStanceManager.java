@@ -28,6 +28,7 @@ import org.bukkit.event.player.PlayerSwapHandItemsEvent;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -47,6 +48,7 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
 
     public static final int MAX_SLOTS = 6;
     private static final MiniMessage MM = MiniMessage.miniMessage();
+    private static final long STANCE_KEEPALIVE_MS = 1500L;
 
     public enum StanceDisplayMode {
         ACTIONBAR,
@@ -77,9 +79,45 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
         }
     }
 
+    private record SlotState(
+            int slot,
+            @Nullable WeaveKey skillId,
+            String richName,
+            boolean ready,
+            double cooldownRemainingSec,
+            int cooldownPercent
+    ) {
+        static SlotState empty(int slot) {
+            return new SlotState(slot, null, "", false, 0.0, 0);
+        }
+    }
+
+    private record StanceSnapshot(int readyMask, long[] quantizedCooldowns, int selectedSlot, int layoutHash) {
+        @Override
+        public boolean equals(Object obj) {
+            if (this == obj) return true;
+            if (!(obj instanceof StanceSnapshot other)) return false;
+            return readyMask == other.readyMask
+                    && selectedSlot == other.selectedSlot
+                    && layoutHash == other.layoutHash
+                    && Arrays.equals(quantizedCooldowns, other.quantizedCooldowns);
+        }
+
+        @Override
+        public int hashCode() {
+            int h = Integer.hashCode(readyMask);
+            h = 31 * h + Arrays.hashCode(quantizedCooldowns);
+            h = 31 * h + selectedSlot;
+            h = 31 * h + layoutHash;
+            return h;
+        }
+    }
+
     private static final class StanceState {
         volatile boolean active;
         @Nullable BossBar bossBar;
+        @Nullable StanceSnapshot lastSnapshot;
+        long lastRenderAtMs = Long.MIN_VALUE;
     }
 
     private final WeavePlayerManager players;
@@ -129,7 +167,7 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
         WeavePlayerManager.Session session = players.session(player.getUniqueId());
         WeaveRegistrySnapshot snap = snapshotSupplier.get();
         if (session == null || snap == null || session.compiled() == null) return false;
-        List<SlotView> slots = resolveSlots(session, snap);
+        List<SlotState> slots = resolveSlotStates(session, snap);
         boolean hasAny = slots.stream().anyMatch(sv -> sv.skillId() != null);
         if (!hasAny) {
             MessageBundle msgs = messagesSupplier.get();
@@ -142,7 +180,7 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
         StanceState st = states.computeIfAbsent(player.getUniqueId(), _ -> new StanceState());
         st.active = true;
         player.playSound(player.getLocation(), Sound.BLOCK_AMETHYST_BLOCK_CHIME, 0.7f, 1.35f);
-        renderBar(player, st, slots);
+        renderBar(player, st, slots, true);
         return true;
     }
 
@@ -150,6 +188,8 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
         StanceState st = states.get(player.getUniqueId());
         if (st == null || !st.active) return;
         st.active = false;
+        st.lastSnapshot = null;
+        st.lastRenderAtMs = Long.MIN_VALUE;
         if (st.bossBar != null) {
             player.hideBossBar(st.bossBar);
             st.bossBar = null;
@@ -165,7 +205,7 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
         StanceState st = states.get(player.getUniqueId());
         if (st == null || !st.active) return;
         if (displayMode == StanceDisplayMode.EXTERNAL) return;
-        renderBar(player, st, resolveSlots(session, snap));
+        renderBar(player, st, resolveSlotStates(session, snap), false);
     }
 
     /** Casts a 1-based stance slot (1..6) directly for {@code player}. */
@@ -174,8 +214,8 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
         WeavePlayerManager.Session session = players.session(player.getUniqueId());
         WeaveRegistrySnapshot snap = snapshotSupplier.get();
         if (session == null || snap == null || session.compiled() == null) return false;
-        List<SlotView> slots = resolveSlots(session, snap);
-        SlotView sv = slots.get(slot - 1);
+        List<SlotState> slots = resolveSlotStates(session, snap);
+        SlotState sv = slots.get(slot - 1);
         if (sv.skillId() == null) return false;
         BoundBehavior bound = session.compiled().primaryActiveBehavior(sv.skillId());
         if (bound == null) return false;
@@ -185,10 +225,21 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
 
     /** Resolves slots 1..6: explicit Loadout bindings first, then auto-populated active Loom Forms. */
     public List<SlotView> resolveSlots(WeavePlayerManager.Session session, WeaveRegistrySnapshot snap) {
+        List<SlotState> states = resolveSlotStates(session, snap);
+        List<SlotView> views = new ArrayList<>(MAX_SLOTS);
+        for (SlotState sv : states) {
+            String plain = sv.skillId() == null || sv.ready() ? "" : WeaveTextHelper.stripTags(sv.richName());
+            views.add(new SlotView(sv.slot(), sv.skillId(), plain, sv.richName(), sv.ready(),
+                    sv.cooldownRemainingSec(), sv.cooldownPercent()));
+        }
+        return views;
+    }
+
+    private List<SlotState> resolveSlotStates(WeavePlayerManager.Session session, WeaveRegistrySnapshot snap) {
         CompiledPlayerWeave compiled = session.compiled();
         if (compiled == null) {
-            List<SlotView> empty = new ArrayList<>(MAX_SLOTS);
-            for (int i = 1; i <= MAX_SLOTS; i++) empty.add(SlotView.empty(i));
+            List<SlotState> empty = new ArrayList<>(MAX_SLOTS);
+            for (int i = 1; i <= MAX_SLOTS; i++) empty.add(SlotState.empty(i));
             return empty;
         }
         LoadoutSpec active = session.state().loadouts().get(session.state().activeLoadout());
@@ -229,17 +280,17 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
 
         long now = System.currentTimeMillis();
         CostTransaction.ChargeCooldownStore cds = session.state().cooldowns();
-        List<SlotView> views = new ArrayList<>(MAX_SLOTS);
+        List<SlotState> states = new ArrayList<>(MAX_SLOTS);
         for (int i = 0; i < MAX_SLOTS; i++) {
             WeaveKey sid = chosen[i];
             if (sid == null) {
-                views.add(SlotView.empty(i + 1));
+                states.add(SlotState.empty(i + 1));
                 continue;
             }
             SkillDefinition sd = snap.skill(sid);
             BoundBehavior bb = compiled.primaryActiveBehavior(sid);
             if (sd == null || bb == null) {
-                views.add(SlotView.empty(i + 1));
+                states.add(SlotState.empty(i + 1));
                 continue;
             }
             long cdMs = bb.cooldownTicks().isConstant() ? Math.round(bb.cooldownTicks().constantValue() * 50.0) : 0L;
@@ -249,16 +300,44 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
             boolean ready = remMs <= 0L;
             double remSec = remMs / 1000.0;
             int pct = (cdMs > 0L && remMs > 0L) ? (int) Math.min(100, Math.round((remMs * 100.0) / cdMs)) : 0;
-            String rich = sd.display().name();
-            String plain = WeaveTextHelper.stripTags(rich);
-            views.add(new SlotView(i + 1, sid, plain, rich, ready, remSec, pct));
+            states.add(new SlotState(i + 1, sid, sd.display().name(), ready, remSec, pct));
         }
-        return views;
+        return states;
     }
 
-    private void renderBar(Player player, StanceState st, List<SlotView> slots) {
+    private static StanceSnapshot snapshotOf(List<SlotState> states, Player player) {
+        int readyMask = 0;
+        long[] quantizedCooldowns = new long[MAX_SLOTS];
+        int layoutHash = 1;
+        for (SlotState sv : states) {
+            int idx = sv.slot() - 1;
+            if (idx < 0 || idx >= MAX_SLOTS) continue;
+            if (sv.skillId() == null) continue;
+            if (sv.ready()) {
+                readyMask |= 1 << idx;
+            } else {
+                quantizedCooldowns[idx] = Math.max(1L, Math.round(sv.cooldownRemainingSec() * 10.0));
+            }
+            layoutHash = 31 * layoutHash + sv.skillId().hashCode();
+            layoutHash = 31 * layoutHash + sv.richName().hashCode();
+        }
+        var inv = player.getInventory();
+        int selectedSlot = inv != null ? inv.getHeldItemSlot() : -1;
+        return new StanceSnapshot(readyMask, quantizedCooldowns, selectedSlot, layoutHash);
+    }
+
+    private void renderBar(Player player, StanceState st, List<SlotState> slots, boolean force) {
         StanceDisplayMode mode = this.displayMode;
         if (mode == StanceDisplayMode.EXTERNAL) return;
+
+        long now = System.currentTimeMillis();
+        StanceSnapshot snapshot = snapshotOf(slots, player);
+        if (!force
+                && snapshot.equals(st.lastSnapshot)
+                && st.lastRenderAtMs != Long.MIN_VALUE
+                && (now - st.lastRenderAtMs) < STANCE_KEEPALIVE_MS) {
+            return;
+        }
 
         MessageBundle msgs = messagesSupplier.get();
         Locale loc = msgs != null ? msgs.resolveLocale(player) : Locale.SIMPLIFIED_CHINESE;
@@ -269,7 +348,7 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
 
         StringBuilder sb = new StringBuilder(prefix);
         boolean first = true;
-        for (SlotView sv : slots) {
+        for (SlotState sv : slots) {
             if (sv.skillId() == null) continue;
             if (!first) sb.append(sep);
             first = false;
@@ -277,11 +356,13 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
                 sb.append(readyTpl.replace("{slot}", String.valueOf(sv.slot())).replace("{name}", sv.richName()));
             } else {
                 sb.append(cdTpl.replace("{slot}", String.valueOf(sv.slot()))
-                        .replace("{name}", sv.plainName())
+                        .replace("{name}", WeaveTextHelper.stripTags(sv.richName()))
                         .replace("{seconds}", String.format(Locale.ROOT, "%.1f", sv.cooldownRemainingSec())));
             }
         }
         Component rendered = MM.deserialize(sb.toString());
+        st.lastSnapshot = snapshot;
+        st.lastRenderAtMs = now;
         if (mode == StanceDisplayMode.BOSSBAR) {
             if (st.bossBar == null) {
                 st.bossBar = BossBar.bossBar(rendered, 1.0f, BossBar.Color.PURPLE, BossBar.Overlay.PROGRESS);
@@ -318,7 +399,7 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
         // Only intercept Shift+F to enter stance when the player has active weave spells ready
         WeaveRegistrySnapshot snap = snapshotSupplier.get();
         if (snap == null || session.compiled() == null) return;
-        boolean hasSpells = resolveSlots(session, snap).stream().anyMatch(sv -> sv.skillId() != null);
+        boolean hasSpells = resolveSlotStates(session, snap).stream().anyMatch(sv -> sv.skillId() != null);
         if (hasSpells) {
             event.setCancelled(true);
             enterStance(player);
@@ -341,7 +422,7 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
         }
         WeaveRegistrySnapshot snap = snapshotSupplier.get();
         if (session != null && snap != null) {
-            renderBar(player, st, resolveSlots(session, snap));
+            renderBar(player, st, resolveSlotStates(session, snap), true);
         }
     }
 

@@ -76,6 +76,7 @@ public final class WeaveMenuAndDialogHost implements AutoCloseable {
     private final Supplier<WeaveRegistrySnapshot> snapshotSupplier;
     private final Supplier<Map<WeaveKey, CompiledTree>> treesSupplier;
     private final Supplier<MessageBundle> messagesSupplier;
+    private final WeaveIconCache iconCache;
     private final SparrowItems.ViewerRevisionTracker viewerRevision = new SparrowItems.ViewerRevisionTracker();
     private final java.util.concurrent.ConcurrentHashMap<UUID, GridPos> inspectedRunePos = new java.util.concurrent.ConcurrentHashMap<>();
     private final DeclarativeMenuHost menuHost;
@@ -105,6 +106,7 @@ public final class WeaveMenuAndDialogHost implements AutoCloseable {
             Supplier<WeaveRegistrySnapshot> snapshotSupplier,
             Supplier<Map<WeaveKey, CompiledTree>> treesSupplier,
             Supplier<MessageBundle> messagesSupplier,
+            WeaveIconCache iconCache,
             Logger logger
     ) {
         this.plugin = plugin;
@@ -114,6 +116,7 @@ public final class WeaveMenuAndDialogHost implements AutoCloseable {
         this.snapshotSupplier = snapshotSupplier;
         this.treesSupplier = treesSupplier;
         this.messagesSupplier = messagesSupplier;
+        this.iconCache = iconCache;
         this.dialogCallbacks = new WeaveDialogViews.HostCallbacks() {
             @Override public void openTree(Player player, WeaveKey disciplineId) { WeaveMenuAndDialogHost.this.openTree(player, disciplineId); }
             @Override public void openDetail(Player player, WeaveKey skillId) { openSkillDetailDialog(player, skillId); }
@@ -123,7 +126,7 @@ public final class WeaveMenuAndDialogHost implements AutoCloseable {
             }
         };
 
-        this.sourceRegistrar = new WeaveMenuSourceRegistrar(this, players, snapshotSupplier, treesSupplier, messagesSupplier);
+        this.sourceRegistrar = new WeaveMenuSourceRegistrar(this, players, snapshotSupplier, treesSupplier, messagesSupplier, iconCache);
         this.dialogActionRegistrar = new WeaveDialogActionRegistrar(this, players, advTracker, snapshotSupplier, messagesSupplier);
         this.menuHost = DeclarativeMenuHost.builder(plugin)
                 .setupSparrowUi()
@@ -337,7 +340,7 @@ public final class WeaveMenuAndDialogHost implements AutoCloseable {
         if (skill == null) return;
         WeaveDialogViews.openSkillDetail(
                 dialogHost, snap, treesSupplier.get().get(skill.disciplineId()),
-                messagesSupplier.get(), players, s, player, skill, dialogCallbacks);
+                messagesSupplier.get(), players, s, player, skill, iconCache, dialogCallbacks);
     }
 
     public void openPreferenceDialog(Player player, WeaveKey skillId) {

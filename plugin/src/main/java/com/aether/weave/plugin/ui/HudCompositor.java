@@ -3,6 +3,7 @@ package com.aether.weave.plugin.ui;
 import com.aether.config.paper.MessageBundle;
 import com.aether.packet.hud.HudArbitrator;
 import com.aether.text.AetherText;
+import com.aether.text.TagArgs;
 import com.aether.text.placeholder.CompiledPlaceholderTemplate;
 import com.aether.text.placeholder.ExternalPlaceholderBackend;
 import com.aether.weave.api.WeaveKey;
@@ -13,7 +14,10 @@ import com.aether.weave.engine.runtime.LearningTransactionEngine;
 import com.aether.weave.plugin.runtime.WeavePlayerManager;
 import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.minimessage.MiniMessage;
+import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
+import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import net.kyori.adventure.title.Title;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.Nullable;
@@ -158,6 +162,7 @@ public final class HudCompositor implements AutoCloseable {
         float bossBarProgress = Float.NaN;
         long bossBarExpiresAtMs = Long.MIN_VALUE;
         long bossBarLastSentAtMs = Long.MIN_VALUE;
+        long bossBarGeneration;
 
         boolean bossBarDirty;
         @Nullable DisciplineDefinition pendingXpDisc;
@@ -182,6 +187,7 @@ public final class HudCompositor implements AutoCloseable {
         }
 
         void resetBossBar() {
+            bossBarGeneration++;
             bossBar = null;
             bossBarDiscId = null;
             bossBarColor = null;
@@ -218,6 +224,21 @@ public final class HudCompositor implements AutoCloseable {
     private static final long VANILLA_OVERLAY_DURATION_MS = 3000L;
     private static final float BOSSBAR_PROGRESS_EPSILON = 0.005f;
     private static final String DEFAULT_IDLE_SEGMENT = "{color}{symbol} {cur}</color><#475569>/{max}</#475569>";
+    private static final TagResolver IDLE_TEMPLATE_KEYS = TagArgs.of("cur", "", "max", "");
+
+    private record XpBossBarPlan(
+            @Nullable BossBar existingBar,
+            long generation,
+            BossBar.Color color,
+            BossBar.Overlay overlay,
+            float progress,
+            boolean updateColor,
+            boolean updateOverlay,
+            boolean updateProgress,
+            boolean needsTitleRender,
+            @Nullable String titleRaw,
+            @Nullable Component previousTitle
+    ) {}
 
     private final LongSupplier clock;
     private volatile Transport transport;
@@ -248,10 +269,6 @@ public final class HudCompositor implements AutoCloseable {
     /** Attaches the shared AetherLib {@link HudArbitrator} for cross-plugin ActionBar arbitration. */
     public void attachArbitrator(@Nullable HudArbitrator arbitrator) {
         this.arbitrator = arbitrator;
-    }
-
-    public @Nullable HudArbitrator arbitrator() {
-        return arbitrator;
     }
 
     public boolean isExternalHudManaged() {
@@ -401,7 +418,7 @@ public final class HudCompositor implements AutoCloseable {
         if (!xpBossBarEnabled) return;
         long now = clock.getAsLong();
         PlayerHudState state = stateOf(player.getUniqueId());
-        BossBar newlyShown = null;
+        XpBossBarPlan plan;
         synchronized (state) {
             state.bossBarExpiresAtMs = now + xpBossBarDurationMs;
             WeaveKey discId = disc.id();
@@ -425,8 +442,9 @@ public final class HudCompositor implements AutoCloseable {
                     ? state.pendingXpGain + gain
                     : gain;
             state.clearPendingXp();
-            newlyShown = applyXpBossBarLocked(player, state, messages, disc, totalGain, outcome, now);
+            plan = planXpBossBarLocked(player, state, messages, disc, totalGain, outcome, now);
         }
+        BossBar newlyShown = applyXpBossBarPlan(player, state, messages, plan);
         if (newlyShown != null) {
             transport.showBossBar(player, newlyShown);
         }
@@ -492,8 +510,14 @@ public final class HudCompositor implements AutoCloseable {
         BossBar barToShow = null;
         BossBar barToHide = null;
         ActionBarFrame actionBarToSend;
+        XpBossBarPlan xpPlan = null;
+        MessageBundle xpMessages = null;
         synchronized (state) {
-            if (state.bossBarDirty
+            if (state.bossBar != null && now >= state.bossBarExpiresAtMs) {
+                // Expire first so a pending plan can never be applied onto a reset/cleared bar.
+                barToHide = state.bossBar;
+                state.resetBossBar();
+            } else if (state.bossBarDirty
                     && state.pendingXpDisc != null
                     && state.pendingXpMessages != null
                     && state.pendingXpOutcome != null
@@ -503,15 +527,15 @@ public final class HudCompositor implements AutoCloseable {
                 LearningTransactionEngine.XpGainOutcome outcome = state.pendingXpOutcome;
                 double totalGain = state.pendingXpGain;
                 state.clearPendingXp();
-                barToShow = applyXpBossBarLocked(player, state, msgs, disc, totalGain, outcome, now);
-            }
-            if (state.bossBar != null && !state.bossBarDirty && now >= state.bossBarExpiresAtMs) {
-                barToHide = state.bossBar;
-                state.resetBossBar();
+                xpMessages = msgs;
+                xpPlan = planXpBossBarLocked(player, state, msgs, disc, totalGain, outcome, now);
             }
             actionBarToSend = selectActionBarPacketLocked(player, state, now, snapshot, session, messages);
         }
         Transport tx = this.transport;
+        if (xpPlan != null) {
+            barToShow = applyXpBossBarPlan(player, state, xpMessages, xpPlan);
+        }
         if (barToShow != null) tx.showBossBar(player, barToShow);
         if (barToHide != null) tx.hideBossBar(player, barToHide);
         if (actionBarToSend != null) deliverActionBar(player, actionBarToSend);
@@ -551,42 +575,29 @@ public final class HudCompositor implements AutoCloseable {
 
     private void deliverActionBar(Player player, ActionBarFrame frame) {
         HudArbitrator arb = this.arbitrator;
-        Transport tx = this.transport;
         if (arb != null) {
-            HudArbitrator.ChannelPriority mapped = mapPriority(frame.priority());
-            if (tx == Transport.BUKKIT || (tx instanceof PacketEventsHudBridge bridge && bridge.isExternalActionBarManager())) {
-                arb.publish(player, ARBITRATOR_CHANNEL, mapped, frame.content(), frame.ttlMs());
-                return;
-            }
-            HudArbitrator.Slot active = arb.activeSlot(player.getUniqueId());
-            if (active != null
-                    && !ARBITRATOR_CHANNEL.equals(active.channelId())
-                    && active.priority().ordinal() > mapped.ordinal()) {
-                return;
-            }
+            // Always register Weave's channel + priority so other Aether plugins coordinate with us
+            // instead of overwriting or triggering external-pause on low-priority frames.
+            arb.publish(player, ARBITRATOR_CHANNEL, mapPriority(frame.priority()), frame.content(), frame.ttlMs());
+            return;
         }
-        tx.sendActionBar(player, frame.content());
+        this.transport.sendActionBar(player, frame.content());
     }
 
     private void clearArbitratedActionBar(Player player) {
         HudArbitrator arb = this.arbitrator;
-        Transport tx = this.transport;
         if (arb != null) {
-            arb.clear(player.getUniqueId(), ARBITRATOR_CHANNEL);
-            HudArbitrator.Slot remaining = arb.activeSlot(player.getUniqueId());
-            if (remaining != null) {
-                tx.sendActionBar(player, remaining.content());
-                return;
-            }
+            arb.clearAndRefresh(player, ARBITRATOR_CHANNEL);
+            return;
         }
-        tx.sendActionBar(player, Component.empty());
+        this.transport.sendActionBar(player, Component.empty());
     }
 
     private PlayerHudState stateOf(UUID playerId) {
         return states.computeIfAbsent(playerId, _ -> new PlayerHudState());
     }
 
-    private @Nullable BossBar applyXpBossBarLocked(
+    private XpBossBarPlan planXpBossBarLocked(
             Player player,
             PlayerHudState state,
             MessageBundle messages,
@@ -623,23 +634,17 @@ public final class HudCompositor implements AutoCloseable {
                 && Objects.equals(state.bossBarLocale, locale)
                 && Objects.equals(state.bossBarTpl, tpl);
 
-        Component title = state.bossBarTitle;
-        boolean titleChanged = false;
+        String titleRaw = null;
         if (!titleInputsMatch) {
-            String raw = tpl
+            titleRaw = tpl
                     .replace("{color}", colorTag(color))
                     .replace("{name}", WeaveTextHelper.resolveMarkup(messages, locale, disc.display().name()))
                     .replace("{level}", String.valueOf(outcome.newLevel()))
                     .replace("{gain}", WeaveTextHelper.fmt(gain))
                     .replace("{xp}", WeaveTextHelper.fmt(outcome.newXp()))
                     .replace("{req}", WeaveTextHelper.fmt(outcome.xpForNext()));
-            Component rendered = WeaveTextHelper.renderForPlayer(messages, player, raw);
-            if (!rendered.equals(state.bossBarTitle)) {
-                title = rendered;
-                titleChanged = true;
-            }
         }
-        if (title == null) title = Component.empty();
+        Component previousTitle = state.bossBarTitle;
 
         state.bossBarDiscId = disc.id();
         state.bossBarLevel = outcome.newLevel();
@@ -652,35 +657,74 @@ public final class HudCompositor implements AutoCloseable {
         state.bossBarLastSentAtMs = nowMs;
 
         BossBar existing = state.bossBar;
+        boolean updateColor = existing != null && color != state.bossBarColor;
+        boolean updateOverlay = existing != null && overlay != state.bossBarOverlay;
+        boolean updateProgress = false;
         if (existing != null) {
-            if (titleChanged) {
-                existing.name(title);
-                state.bossBarTitle = title;
-            }
-            if (color != state.bossBarColor) {
-                existing.color(color);
-                state.bossBarColor = color;
-            }
-            if (overlay != state.bossBarOverlay) {
-                existing.overlay(overlay);
-                state.bossBarOverlay = overlay;
-            }
             boolean endpointSnap = (progress == 0.0f || progress == 1.0f) && progress != state.bossBarProgress;
-            if (Float.isNaN(state.bossBarProgress)
+            updateProgress = Float.isNaN(state.bossBarProgress)
                     || endpointSnap
-                    || Math.abs(progress - state.bossBarProgress) >= BOSSBAR_PROGRESS_EPSILON) {
-                existing.progress(progress);
-                state.bossBarProgress = progress;
-            }
-            return null;
+                    || Math.abs(progress - state.bossBarProgress) >= BOSSBAR_PROGRESS_EPSILON;
         }
-        BossBar bar = BossBar.bossBar(title, progress, color, overlay);
-        state.bossBar = bar;
-        state.bossBarTitle = title;
-        state.bossBarColor = color;
-        state.bossBarOverlay = overlay;
-        state.bossBarProgress = progress;
-        return bar;
+        return new XpBossBarPlan(
+                existing, state.bossBarGeneration, color, overlay, progress,
+                updateColor, updateOverlay, updateProgress,
+                !titleInputsMatch, titleRaw, previousTitle);
+    }
+
+    private @Nullable BossBar applyXpBossBarPlan(
+            Player player,
+            PlayerHudState state,
+            MessageBundle messages,
+            XpBossBarPlan plan
+    ) {
+        Component rendered = plan.needsTitleRender() && plan.titleRaw() != null
+                ? WeaveTextHelper.renderForPlayer(messages, player, plan.titleRaw())
+                : null;
+        synchronized (state) {
+            if (state.bossBarGeneration != plan.generation()) {
+                return null;
+            }
+            BossBar existing = state.bossBar;
+            if (existing != plan.existingBar()) {
+                // Another thread created/cleared the bar concurrently; drop the stale plan.
+                return null;
+            }
+            Component title = plan.previousTitle();
+            Component newTitle = null;
+            if (rendered != null && !rendered.equals(plan.previousTitle())) {
+                title = rendered;
+                newTitle = rendered;
+            }
+            if (title == null) title = Component.empty();
+
+            if (existing != null) {
+                if (newTitle != null) {
+                    existing.name(newTitle);
+                    state.bossBarTitle = newTitle;
+                }
+                if (plan.updateColor()) {
+                    existing.color(plan.color());
+                    state.bossBarColor = plan.color();
+                }
+                if (plan.updateOverlay()) {
+                    existing.overlay(plan.overlay());
+                    state.bossBarOverlay = plan.overlay();
+                }
+                if (plan.updateProgress()) {
+                    existing.progress(plan.progress());
+                    state.bossBarProgress = plan.progress();
+                }
+                return null;
+            }
+            BossBar bar = BossBar.bossBar(title, plan.progress(), plan.color(), plan.overlay());
+            state.bossBar = bar;
+            state.bossBarTitle = title;
+            state.bossBarColor = plan.color();
+            state.bossBarOverlay = plan.overlay();
+            state.bossBarProgress = plan.progress();
+            return bar;
+        }
     }
 
     private @Nullable ActionBarFrame selectActionBarPacketLocked(
@@ -832,14 +876,16 @@ public final class HudCompositor implements AutoCloseable {
             ExternalPlaceholderBackend backend = AetherText.externalPlaceholderBackend();
             CompiledPlaceholderTemplate papiTpl = state.lastIdlePapiTpl;
             if (backend != null && backend.isAvailable() && papiTpl != null) {
+                if (elapsed < actionBarMinIntervalMs) return null;
                 String[] papiValues = papiTpl.evaluateTokenValues(backend, player, player);
                 if (Arrays.equals(state.lastIdlePapiValues, papiValues)) {
                     if (elapsed < actionBarKeepAliveMs) return null;
                     state.lastIdleSentAtMs = nowMs;
                     return new ActionBarFrame(state.lastIdleRendered, Priority.IDLE, idleTtlMs);
                 }
-                if (elapsed < actionBarMinIntervalMs) return null;
-                Component comp = papiTpl.renderComponentFromValues(papiValues, backend, player, player, MiniMessage.miniMessage());
+                Component comp = renderIdleSegments(snapshot, session, resArr, resVals,
+                        state.lastIdleTpl != null ? state.lastIdleTpl : DEFAULT_IDLE_SEGMENT,
+                        true, papiValues, backend, locale, player);
                 state.lastIdlePapiValues = papiValues;
                 state.lastIdleRendered = comp;
                 state.lastIdleSentAtMs = nowMs;
@@ -855,7 +901,6 @@ public final class HudCompositor implements AutoCloseable {
             prevQ = new long[needed];
             state.idleQuantized = prevQ;
         }
-        StringBuilder sb = new StringBuilder(count * 28);
         for (int i = 0; i < count; i++) {
             ResourceDefinition r = resArr[i];
             if (r == null) {
@@ -867,32 +912,23 @@ public final class HudCompositor implements AutoCloseable {
             double cur = (i < resVals.length) ? resVals[i] : max;
             prevQ[i * 2] = quantize(cur);
             prevQ[i * 2 + 1] = quantize(max);
-            if (!sb.isEmpty()) sb.append("   ");
-            sb.append(tpl
-                    .replace("{color}", r.color())
-                    .replace("{symbol}", r.symbol().isEmpty() ? r.displayName() : r.symbol())
-                    .replace("{cur}", WeaveTextHelper.fmt(cur))
-                    .replace("{max}", WeaveTextHelper.fmt(max)));
         }
-        if (sb.isEmpty()) return null;
 
-        String markup = sb.toString();
-        boolean hasPapi = CompiledPlaceholderTemplate.hasPotentialToken(markup);
-        CompiledPlaceholderTemplate papiTpl = null;
+        // Compile the raw template (constant key) instead of per-tick substituted markup so the
+        // shared CompiledPlaceholderTemplate cache is never polluted by dynamic cur/max values.
+        CompiledPlaceholderTemplate rawCompiled = CompiledPlaceholderTemplate.compileCached(tpl);
+        boolean hasPapi = !rawCompiled.isStatic();
+        CompiledPlaceholderTemplate papiTpl = hasPapi ? rawCompiled : null;
         String[] papiValues = null;
-        Component comp;
+        ExternalPlaceholderBackend backend = null;
         if (hasPapi) {
-            ExternalPlaceholderBackend backend = AetherText.externalPlaceholderBackend();
+            backend = AetherText.externalPlaceholderBackend();
             if (backend != null && backend.isAvailable()) {
-                papiTpl = CompiledPlaceholderTemplate.compileCached(markup);
                 papiValues = papiTpl.evaluateTokenValues(backend, player, player);
-                comp = papiTpl.renderComponentFromValues(papiValues, backend, player, player, MiniMessage.miniMessage());
-            } else {
-                comp = WeaveTextHelper.render(messages, locale, markup);
             }
-        } else {
-            comp = WeaveTextHelper.render(messages, locale, markup);
         }
+        Component comp = renderIdleSegments(snapshot, session, resArr, resVals, tpl,
+                hasPapi && papiValues != null, papiValues, backend, locale, player);
 
         state.lastIdleGeneration = gen;
         state.lastIdleLocale = locale;
@@ -903,6 +939,57 @@ public final class HudCompositor implements AutoCloseable {
         state.lastIdleRendered = comp;
         state.lastIdleSentAtMs = nowMs;
         return new ActionBarFrame(comp, Priority.IDLE, idleTtlMs);
+    }
+
+    private Component renderIdleSegments(
+            WeaveRegistrySnapshot snapshot,
+            WeavePlayerManager.Session session,
+            ResourceDefinition[] resArr,
+            double[] resVals,
+            String rawTpl,
+            boolean hasPapi,
+            @Nullable String[] papiValues,
+            @Nullable ExternalPlaceholderBackend backend,
+            Locale locale,
+            Player player
+    ) {
+        Component combined = Component.empty();
+        boolean first = true;
+        MiniMessage mm = AetherText.miniMessage(locale);
+        for (int i = 0; i < resArr.length; i++) {
+            ResourceDefinition r = resArr[i];
+            if (r == null) continue;
+            double max = session.resourceMax(i, snapshot);
+            double cur = (i < resVals.length) ? resVals[i] : max;
+            String symbol = r.symbol().isEmpty() ? r.displayName() : r.symbol();
+            String segmentRaw = rawTpl
+                    .replace("{color}", r.color())
+                    .replace("{symbol}", symbol);
+            String segmentNormalized = AetherText.normalizePlaceholders(segmentRaw, IDLE_TEMPLATE_KEYS);
+            TagResolver resolver = TagResolver.builder()
+                    .resolver(Placeholder.unparsed("cur", WeaveTextHelper.fmt(cur)))
+                    .resolver(Placeholder.unparsed("max", WeaveTextHelper.fmt(max)))
+                    .build();
+            Component segment;
+            if (hasPapi && backend != null && backend.isAvailable()) {
+                CompiledPlaceholderTemplate segmentTpl = CompiledPlaceholderTemplate.compileCached(segmentNormalized);
+                if (segmentTpl.isStatic()) {
+                    segment = mm.deserialize(segmentNormalized, resolver);
+                } else {
+                    String[] values = papiValues != null && papiValues.length == segmentTpl.tokenCount()
+                            ? papiValues
+                            : segmentTpl.evaluateTokenValues(backend, player, player);
+                    segment = segmentTpl.renderComponentFromValues(values, backend, player, player, mm, resolver);
+                }
+            } else {
+                segment = mm.deserialize(segmentNormalized, resolver);
+            }
+            segment = segment.decorationIfAbsent(TextDecoration.ITALIC, TextDecoration.State.FALSE);
+            if (!first) combined = combined.append(Component.text("   "));
+            combined = combined.append(segment);
+            first = false;
+        }
+        return combined;
     }
 
     private static long quantize(double value) {

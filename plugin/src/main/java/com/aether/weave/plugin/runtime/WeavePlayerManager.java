@@ -380,6 +380,7 @@ public final class WeavePlayerManager implements Listener, AutoCloseable {
         }
         hud.clearPlayer(player);
         attributeSync.clearPlayer(player);
+        advTracker.forgetPlayer(pid);
         onUiForget.accept(pid);
         Session session = sessions.remove(pid);
         if (session == null) {
@@ -1205,6 +1206,7 @@ public final class WeavePlayerManager implements Listener, AutoCloseable {
                 advTracker.clearPlayerOnline(p);
             } else {
                 hud.forgetPlayer(p.getUniqueId());
+                advTracker.forgetPlayer(p.getUniqueId());
             }
         }
         flushAllShutdown();

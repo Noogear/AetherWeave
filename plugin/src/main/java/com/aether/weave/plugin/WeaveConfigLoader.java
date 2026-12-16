@@ -8,7 +8,6 @@ import com.aether.config.bind.UnknownKeyPolicy;
 import com.aether.config.core.ConfigManager;
 import com.aether.config.yaml.YamlFormat;
 import com.aether.database.DatabaseConfig;
-import com.aether.hook.hud.ExternalHudDetector;
 import com.aether.weave.engine.antiexploit.AntiExploitEngine;
 import com.aether.weave.engine.compile.UnitParser;
 import com.aether.weave.plugin.loom.CastingStanceManager;
@@ -290,11 +289,11 @@ final class WeaveConfigLoader {
         }
     }
 
-    private static boolean resolveExternalHudManaged(String rawMode, HudCompositor hud) {
+    static boolean resolveExternalHudManaged(String rawMode, HudCompositor hud) {
         return switch (rawMode.trim().toLowerCase(Locale.ROOT)) {
             case "force", "true", "on" -> true;
             case "off", "false", "none" -> false;
-            default -> hud.isExternalHudManaged() || ExternalHudDetector.isExternalHudPresent();
+            default -> hud.isExternalHudManaged();
         };
     }
 

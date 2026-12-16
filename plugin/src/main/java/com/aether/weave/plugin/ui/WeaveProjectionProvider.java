@@ -1,15 +1,16 @@
 package com.aether.weave.plugin.ui;
 
-import com.aether.packet.advancement.LKeyProjectionHub;
-import com.aether.packet.advancement.ProjectedTab;
-import com.aether.packet.advancement.ProjectionProvider;
 import com.aether.config.paper.MessageBundle;
+import com.aether.hook.skin.SkinService;
 import com.aether.packet.PacketItemFactory;
 import com.aether.packet.advancement.AdvancementFrame;
 import com.aether.packet.advancement.AdvancementNodeSpec;
 import com.aether.packet.advancement.AdvancementTabEvent;
 import com.aether.packet.advancement.PacketAdvancementService;
+import com.aether.packet.advancement.ProjectedTab;
+import com.aether.packet.advancement.ProjectionProvider;
 import com.aether.runtime.scheduler.AetherScheduler;
+import com.aether.text.placeholder.CompiledPlaceholderTemplate;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.model.DomainDefinitions.DisciplineDefinition;
 import com.aether.weave.api.model.SkillDefinition;
@@ -24,12 +25,15 @@ import com.aether.weave.engine.graph.GraphCompiler;
 import com.aether.weave.engine.graph.GraphCompiler.CompiledNode;
 import com.aether.weave.engine.graph.GraphCompiler.CompiledTree;
 import com.aether.weave.engine.runtime.LearningTransactionEngine;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -46,10 +50,25 @@ import java.util.function.Supplier;
  */
 public final class WeaveProjectionProvider implements ProjectionProvider, AutoCloseable {
 
+    private record SkillSpecKey(
+            WeaveKey skillId,
+            int level,
+            boolean equipped,
+            Locale locale,
+            int discLevel,
+            int masterLevel,
+            int dependencyHash,
+            long snapshotGeneration
+    ) {}
+
     private final PacketAdvancementService packetService;
-    private final LKeyProjectionHub projections;
     private volatile java.util.function.Function<UUID, PlayerWeaveView> profileLookup = _ -> null;
     private final PacketItemFactory itemFactory;
+    private final WeaveIconCache iconCache;
+    private final Cache<SkillSpecKey, AdvancementNodeSpec> skillSpecCache = Caffeine.newBuilder()
+            .maximumSize(4_096)
+            .expireAfterAccess(Duration.ofMinutes(15))
+            .build();
     private final AetherScheduler scheduler;
     private final HudCompositor hud;
     private final Supplier<WeaveRegistrySnapshot> snapshotSupplier;
@@ -66,11 +85,12 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
             HudCompositor hud,
             Supplier<WeaveRegistrySnapshot> snapshotSupplier,
             Supplier<Map<WeaveKey, CompiledTree>> treesSupplier,
-            Supplier<MessageBundle> messagesSupplier
+            Supplier<MessageBundle> messagesSupplier,
+            WeaveIconCache iconCache
     ) {
-        this.projections = LKeyProjectionHub.sharedOrLocal(plugin);
         this.packetService = PacketAdvancementService.sharedOrLocal(plugin);
-        this.itemFactory = new PacketItemFactory();
+        this.itemFactory = new PacketItemFactory(SkinService.sharedOrLocal(plugin));
+        this.iconCache = iconCache;
         this.scheduler = scheduler;
         this.hud = hud;
         this.snapshotSupplier = snapshotSupplier;
@@ -90,26 +110,30 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
             next.put(tree.rootNodeId(), tree.discipline().id());
         }
         this.rootIdToDiscipline = Map.copyOf(next);
+        skillSpecCache.invalidateAll();
     }
 
     public void bindProfiles(java.util.function.Function<UUID, PlayerWeaveView> lookup) {
         profileLookup = lookup;
+        skillSpecCache.invalidateAll();
     }
 
     public void syncPlayer(Player player, boolean showToasts) {
-        projections.sync(player, showToasts);
+        if (!packetEventsEnabled || player == null) return;
+        WeaveRegistrySnapshot snapshot = snapshotSupplier.get();
+        if (snapshot == null) return;
+        String ns = snapshot.settings().advancementNamespace();
+        if (ns == null || ns.isBlank()) ns = "aetherweave";
+        packetService.syncNamespace(player, ns, buildDesiredNodes(player, snapshot), showToasts);
     }
 
-    @Override public List<ProjectedTab> project(Player player) {
-        if (!packetEventsEnabled) return List.of();
-        WeaveRegistrySnapshot snapshot = snapshotSupplier.get();
+    private List<AdvancementNodeSpec> buildDesiredNodes(Player player, WeaveRegistrySnapshot snapshot) {
+        if (!snapshot.settings().advancementsEnabled()) return List.of();
         PlayerWeaveView profile = profileLookup.apply(player.getUniqueId());
-        if (snapshot == null || profile == null || !snapshot.settings().advancementsEnabled()) return List.of();
-        String ns = snapshot.settings().advancementNamespace();
+        if (profile == null) return List.of();
         Map<WeaveKey, CompiledTree> trees = treesSupplier.get();
         MessageBundle messages = messagesSupplier.get();
         Locale locale = messages.resolveLocale(player);
-
         List<AdvancementNodeSpec> desired = new ArrayList<>();
         for (CompiledTree tree : trees.values()) {
             if (!tree.discipline().enabled() || !tree.discipline().advancementEnabled()) continue;
@@ -118,6 +142,17 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
                 if (spec != null) desired.add(spec);
             }
         }
+        return desired;
+    }
+
+    @Override public List<ProjectedTab> project(Player player) {
+        if (!packetEventsEnabled) return List.of();
+        WeaveRegistrySnapshot snapshot = snapshotSupplier.get();
+        if (snapshot == null || !snapshot.settings().advancementsEnabled()) return List.of();
+        String ns = snapshot.settings().advancementNamespace();
+        if (ns == null || ns.isBlank()) ns = "aetherweave";
+        List<AdvancementNodeSpec> desired = buildDesiredNodes(player, snapshot);
+        if (desired.isEmpty() && profileLookup.apply(player.getUniqueId()) == null) return List.of();
         return List.of(new ProjectedTab(ns, desired));
     }
 
@@ -126,6 +161,17 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
         WeaveRegistrySnapshot snapshot = snapshotSupplier.get();
         String ns = snapshot != null ? snapshot.settings().advancementNamespace() : "aetherweave";
         packetService.clearNamespace(player, ns);
+    }
+
+    /** Drops server-side snapshot state for a disconnecting player without sending packets. */
+    public void forgetPlayer(@Nullable UUID playerId) {
+        if (!packetEventsEnabled || playerId == null) return;
+        packetService.clearPlayer(playerId);
+    }
+
+    /** Drops cached rendered advancement specs after a custom content or config reload. */
+    public void invalidateCaches() {
+        skillSpecCache.invalidateAll();
     }
 
     public void sendSkillToast(Player player, SkillDefinition skill, int newLevel) {
@@ -144,7 +190,7 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
         AdvancementFrame frame = toPacketFrame(skill.effectiveFrame());
         String tid = snap.settings().advancementNamespace() + ":toast/s_" + toastSeq.incrementAndGet();
         packetService.sendToast(player, tid, title, desc,
-                WeaveTextHelper.buildPacketIcon(itemFactory, skill.display(), player), frame);
+                WeaveTextHelper.buildPacketIcon(itemFactory, skill.display(), player, iconCache), frame);
     }
 
     public void sendDisciplineLevelUpToast(Player player, DisciplineDefinition disc, int newLevel, int pointsGranted) {
@@ -162,7 +208,7 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
                         .replace("{points}", String.valueOf(pointsGranted)));
         String tid = snap.settings().advancementNamespace() + ":toast/d_" + toastSeq.incrementAndGet();
         packetService.sendToast(player, tid, title, desc,
-                WeaveTextHelper.buildPacketIcon(itemFactory, disc.display(), player), AdvancementFrame.GOAL);
+                WeaveTextHelper.buildPacketIcon(itemFactory, disc.display(), player, iconCache), AdvancementFrame.GOAL);
     }
 
     private @Nullable AdvancementNodeSpec projectNode(
@@ -210,7 +256,7 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
                 .parent(null)
                 .title(WeaveTextHelper.renderForPlayer(messages, player, titleRaw))
                 .description(WeaveTextHelper.renderForPlayer(messages, player, String.join("\n", descLines)))
-                .icon(WeaveTextHelper.buildPacketIcon(itemFactory, disc.display(), player))
+                .icon(WeaveTextHelper.buildPacketIcon(itemFactory, disc.display(), player, iconCache))
                 .frame(AdvancementFrame.TASK)
                 .background(disc.advancementBackground())
                 .position(cn.x(), cn.y())
@@ -233,6 +279,18 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
         int max = skill.progression().maxLevel();
         DisciplineProgress dp = profile.disciplines().get(skill.disciplineId());
         int discLv = dp != null ? dp.level() : 1;
+        SkillProgress skillProgress = profile.skills().get(skill.id());
+        boolean equipped = skillProgress == null || skillProgress.learnedLevel() <= 0 || skillProgress.equipped();
+        boolean hasHeadIcon = skill.display().head() != null && !skill.display().head().isBlank();
+        SkillSpecKey key = null;
+        if (!hasHeadIcon) {
+            key = new SkillSpecKey(
+                    skill.id(), lv, equipped, locale,
+                    discLv, profile.masterLevel(), dependencyHash(profile, cn, skill),
+                    snapshot.generation());
+            AdvancementNodeSpec cached = skillSpecCache.getIfPresent(key);
+            if (cached != null) return cached;
+        }
 
         boolean conflicting = SkillCardFormatter.isConflicting(profile, cn);
         boolean unlockable = lv == 0 && !conflicting && SkillCardFormatter.arePrereqsMet(profile, skill);
@@ -246,17 +304,45 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
                         .replace("{level}", String.valueOf(lv))
                         .replace("{max}", String.valueOf(max))
                 : skillName;
-        return AdvancementNodeSpec.builder(cn.nodeId())
+        String descriptionRaw = String.join("\n", lines);
+        AdvancementNodeSpec spec = AdvancementNodeSpec.builder(cn.nodeId())
                 .parent(cn.primaryParentNodeId())
                 .title(WeaveTextHelper.renderForPlayer(messages, player, titleRaw))
-                .description(WeaveTextHelper.renderForPlayer(messages, player, String.join("\n", lines)))
-                .icon(WeaveTextHelper.buildPacketIcon(itemFactory, skill.display(), player))
+                .description(WeaveTextHelper.renderForPlayer(messages, player, descriptionRaw))
+                .icon(WeaveTextHelper.buildPacketIcon(itemFactory, skill.display(), player, iconCache))
                 .frame(toPacketFrame(skill.effectiveFrame()))
                 .position(cn.x(), cn.y())
                 .showToast(skill.graph().advancement().showToast())
                 .hidden(hidden)
                 .progress(Math.min(lv, max), max)
                 .build();
+        if (key != null
+                && !CompiledPlaceholderTemplate.hasPotentialToken(titleRaw)
+                && !CompiledPlaceholderTemplate.hasPotentialToken(descriptionRaw)) {
+            skillSpecCache.put(key, spec);
+        }
+        return spec;
+    }
+
+    private static int dependencyHash(PlayerWeaveView profile, CompiledNode cn, SkillDefinition skill) {
+        int h = 1;
+        for (WeaveKey pk : skill.graph().parents()) {
+            h = 31 * h + (profile.effectiveLevel(pk) > 0 ? 1 : 0);
+        }
+        for (WeaveKey ep : cn.extraParents()) {
+            h = 31 * h + (profile.effectiveLevel(ep) > 0 ? 1 : 0);
+        }
+        for (WeaveKey rk : skill.unlockGate().requiredSkills()) {
+            h = 31 * h + (profile.effectiveLevel(rk) > 0 ? 1 : 0);
+        }
+        for (var rd : skill.unlockGate().requiredDisciplines().entrySet()) {
+            DisciplineProgress rdp = profile.disciplines().get(rd.getKey());
+            h = 31 * h + ((rdp != null ? rdp.level() : 1) >= rd.getValue() ? 1 : 0);
+        }
+        for (WeaveKey ck : cn.allConflicts()) {
+            h = 31 * h + (profile.effectiveLevel(ck) > 0 ? 1 : 0);
+        }
+        return h;
     }
 
     private AdvancementNodeSpec projectMilestone(
@@ -286,7 +372,7 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
                 .parent(cn.primaryParentNodeId())
                 .title(WeaveTextHelper.render(messages, locale, title))
                 .description(WeaveTextHelper.render(messages, locale, desc))
-                .icon(WeaveTextHelper.buildPacketIcon(itemFactory, owner.display(), player))
+                .icon(WeaveTextHelper.buildPacketIcon(itemFactory, owner.display(), player, iconCache))
                 .frame(toPacketFrame(ms.frame()))
                 .position(cn.x(), cn.y())
                 .showToast(true)
@@ -338,6 +424,7 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
         if (handle != null) {
             try { handle.close(); } catch (Exception ignored) {}
         }
+        skillSpecCache.invalidateAll();
         itemFactory.clearCache();
     }
 }

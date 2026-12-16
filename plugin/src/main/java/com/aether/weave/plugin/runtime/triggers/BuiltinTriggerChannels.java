@@ -18,7 +18,7 @@ import com.aether.weave.plugin.runtime.MidairJumpGuard;
 import com.aether.weave.plugin.runtime.VanillaSmeltResolver;
 import com.aether.weave.plugin.runtime.WeavePlayerManager;
 import com.aether.trigger.filter.PlacedBlockTracker;
-import com.aether.weave.plugin.sandbox.TempBlockService;
+import com.aether.protection.sandbox.TempBlockService;
 import com.aether.weave.plugin.sandbox.WorldSandboxService;
 import com.destroystokyo.paper.event.player.PlayerJumpEvent;
 import io.papermc.paper.event.entity.EntityKnockbackEvent;

@@ -4,6 +4,7 @@ import com.aether.item.CustomItemRegistry;
 import com.aether.weave.api.model.DisplayMeta;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import io.github.retrooper.packetevents.util.SpigotConversionUtil;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.inventory.ItemStack;
@@ -24,6 +25,22 @@ public final class WeaveIconCache implements AutoCloseable {
             .maximumSize(512)
             .expireAfterAccess(Duration.ofMinutes(15))
             .build();
+    private final Cache<String, com.github.retrooper.packetevents.protocol.item.ItemStack> packetCustomIcons =
+            Caffeine.newBuilder()
+                    .maximumSize(256)
+                    .expireAfterAccess(Duration.ofMinutes(15))
+                    .build();
+
+    public @Nullable com.github.retrooper.packetevents.protocol.item.ItemStack packetCustomIcon(String iconSpec) {
+        if (iconSpec == null || iconSpec.isBlank()) return null;
+        return packetCustomIcons.get(iconSpec, WeaveIconCache::convertCustomIcon);
+    }
+
+    private static @Nullable com.github.retrooper.packetevents.protocol.item.ItemStack convertCustomIcon(String iconSpec) {
+        ItemStack custom = CustomItemRegistry.build(iconSpec);
+        if (custom == null || custom.getType().isAir()) return null;
+        return SpigotConversionUtil.fromBukkitItemStack(custom);
+    }
 
     public ItemStack buildBukkitIcon(DisplayMeta display) {
         String iconSpec = display.icon();
@@ -44,11 +61,13 @@ public final class WeaveIconCache implements AutoCloseable {
 
     public void clear() {
         prototypes.invalidateAll();
+        packetCustomIcons.invalidateAll();
     }
 
     @Override
     public void close() {
         prototypes.invalidateAll();
+        packetCustomIcons.invalidateAll();
     }
 
     static ItemStack createPrototype(IconKey k) {

@@ -10,6 +10,7 @@ import com.aether.config.diagnostic.DiagnosticEntry;
 import com.aether.config.diagnostic.DiagnosticSeverity;
 import com.aether.config.paper.MessageBundle;
 import com.aether.config.yaml.YamlFormat;
+import com.aether.hook.DeferredPluginHook;
 import com.aether.item.CustomContentReloadBridge;
 import com.aether.kernel.ModuleContext;
 import com.aether.kernel.ReloadCoordinator;
@@ -70,8 +71,8 @@ import com.aether.weave.plugin.runtime.triggers.BuiltinTriggerChannels;
 import com.aether.weave.plugin.sandbox.CuePlayer;
 import com.aether.weave.plugin.sandbox.HistoryRewindBuffer;
 import com.aether.weave.plugin.sandbox.ManagedBlockService;
-import com.aether.weave.plugin.sandbox.PrivateVisualService;
-import com.aether.weave.plugin.sandbox.TempBlockService;
+import com.aether.packet.visual.PrivateVisualService;
+import com.aether.protection.sandbox.TempBlockService;
 import com.aether.weave.plugin.sandbox.VirtualDecoyService;
 import com.aether.weave.plugin.sandbox.WorldSandboxService;
 import com.aether.weave.plugin.storage.WeaveStorage;
@@ -172,7 +173,7 @@ final class WeaveRuntimeBootstrap {
     TriggerDispatcher triggerDispatcher;
     WeaveAddonLoader addonLoader;
     WeavePlaceholderHook placeholderHook;
-    @Nullable PacketEventsHudBridge packetHudBridge;
+    volatile @Nullable PacketEventsHudBridge packetHudBridge;
     CastingStanceManager castingStance;
     RuneItemService runeItems;
     RuneForgeService runeForge;
@@ -227,7 +228,17 @@ final class WeaveRuntimeBootstrap {
         this.scheduler = ctx.track(new AetherScheduler(plugin));
         this.hud = ctx.track(new HudCompositor());
         this.hud.attachArbitrator(HudArbitrator.sharedOrLocal(plugin));
-        this.packetHudBridge = PacketEventsHudBridge.tryInstall(this.hud, plugin.getSLF4JLogger());
+        ctx.track(DeferredPluginHook.whenEnabled(plugin, "packetevents", () -> {
+            PacketEventsHudBridge installed = PacketEventsHudBridge.tryInstall(this.hud, plugin.getSLF4JLogger());
+            this.packetHudBridge = installed;
+            if (installed != null && bootConfig.hud().present()) {
+                installed.setExternalActionBarManager(
+                        WeaveConfigLoader.resolveExternalHudManaged(bootConfig.hud().externalActionBarManager(), this.hud));
+            }
+        }, () -> {
+            this.packetHudBridge = null;
+            this.hud.setTransport(HudCompositor.Transport.BUKKIT);
+        }));
         ctx.onReload(this::prepareContentReload);
     }
 
@@ -244,7 +255,7 @@ final class WeaveRuntimeBootstrap {
         Map<WeaveKey, CompiledTree> trees = treesRef.get();
 
         this.advTracker = ctx.track(new WeaveProjectionProvider(
-                plugin, scheduler, hud, snapshotRef::get, treesRef::get, () -> messages));
+                plugin, scheduler, hud, snapshotRef::get, treesRef::get, () -> messages, iconCache));
         this.advTracker.rebuildRootIndex(trees);
         this.advTracker.attachTabListener();
 
@@ -267,7 +278,7 @@ final class WeaveRuntimeBootstrap {
         this.uiHost = ctx.track(new WeaveMenuAndDialogHost(
                 plugin, dataDir, configManager, defaultsProvider, messages,
                 playerManager, advTracker, snapshotRef::get, treesRef::get, () -> messages,
-                plugin.getSLF4JLogger()
+                iconCache, plugin.getSLF4JLogger()
         ));
         this.eventMapper = new EventMappingBinder(plugin, plugin.getSLF4JLogger());
 
@@ -293,7 +304,20 @@ final class WeaveRuntimeBootstrap {
         syncSandboxListeners(snap);
 
         this.fxBudget = new FxBudget();
-        this.cuePlayer = new CuePlayer(fxBudget, hud);
+        com.aether.packet.PacketDispatcher cueDispatcher = null;
+        com.aether.packet.SpatialViewerTracker viewerTracker = null;
+        try {
+            var peApi = com.github.retrooper.packetevents.PacketEvents.getAPI();
+            if (peApi != null && peApi.isLoaded()) {
+                cueDispatcher = com.aether.packet.PacketDispatcher.sharedOrLocal(plugin);
+                var tracker = new com.aether.packet.SpatialViewerTracker();
+                ctx.track(tracker.attach(plugin, com.aether.runtime.spatial.AsyncSpatialEngine.sharedOrLocal(plugin), 1.0, 50L));
+                ctx.onClose(tracker::clear);
+                viewerTracker = tracker;
+            }
+        } catch (Throwable ignored) {
+        }
+        this.cuePlayer = new CuePlayer(fxBudget, hud, cueDispatcher, viewerTracker);
         this.antiExploit = new AntiExploitEngine.PressureDecayTracker();
         this.noveltyXp = new NoveltyXpTracker();
         bootConfig.applyAntiExploit(antiExploit);
@@ -354,10 +378,12 @@ final class WeaveRuntimeBootstrap {
             }
         });
         playerManager.setLifecycleHook((p, phase) -> triggerDispatcher.dispatchLifecycle(p, phase));
+        final com.aether.packet.SpatialViewerTracker cueViewerTracker = viewerTracker;
         playerManager.setUnloadHook(p -> {
             triggerDispatcher.forgetPlayer(p);
             pipelineRunner.forgetPlayer(p.getUniqueId());
             if (noveltyXp != null) noveltyXp.forgetPlayer(p.getUniqueId());
+            if (cueViewerTracker != null) cueViewerTracker.untrackPlayer(p.getUniqueId());
         });
         uiHost.setPreviewCastHandler(this::handlePreviewCast);
         ctx.onReload(this::prepareRuntimeReload);
@@ -375,7 +401,10 @@ final class WeaveRuntimeBootstrap {
         ctx.registerListener(castingStance);
         ctx.registerListener(runeItems);
         ctx.registerListener(loomBlockListener);
-        this.customReloadHandle = ctx.track(CustomContentReloadBridge.attach(plugin, _ -> iconCache.clear()));
+        this.customReloadHandle = ctx.track(CustomContentReloadBridge.attach(plugin, _ -> {
+            iconCache.clear();
+            if (advTracker != null) advTracker.invalidateCaches();
+        }));
         ctx.onReload(this::prepareLoomReload);
 
         this.placeholderHook = ctx.track(new WeavePlaceholderHook(plugin, playerManager, snapshotRef::get, castingStance, noveltyXp));

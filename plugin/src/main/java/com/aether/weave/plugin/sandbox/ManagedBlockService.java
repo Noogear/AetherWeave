@@ -4,7 +4,7 @@ import com.aether.item.CustomBlockRegistry;
 import com.aether.weave.api.model.SkillDefinition;
 import com.aether.weave.api.model.WeaveSpecs.ManagedBlockSpec;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
-import com.aether.weave.plugin.sandbox.TempBlockService.ChunkKey;
+import com.aether.protection.sandbox.TempBlockService.ChunkKey;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 import org.bukkit.Chunk;

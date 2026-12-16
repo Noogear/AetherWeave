@@ -25,7 +25,7 @@ import com.aether.weave.plugin.runtime.HostWeaveServices;
 import com.aether.weave.plugin.runtime.PipelineRunner;
 import com.aether.weave.plugin.runtime.PluginCompileSupport;
 import com.aether.weave.plugin.runtime.primitives.BuiltinPrimitives;
-import com.aether.weave.plugin.sandbox.TempBlockService;
+import com.aether.protection.sandbox.TempBlockService;
 import com.aether.runtime.PlayerSessionFence;
 import com.aether.weave.plugin.storage.WeaveStorage;
 import org.bukkit.Material;
@@ -507,7 +507,7 @@ class WeaveStorageTest {
     private static void assertValidMaterial(String owner, String rawIcon) {
         if (rawIcon == null || rawIcon.isBlank()) return;
         String lower = rawIcon.toLowerCase(java.util.Locale.ROOT);
-        if (lower.contains(":")) return; // external custom item ID (e.g. ce:/ia:/nexo:)
+        if (lower.contains(":")) return; // external custom item ID (e.g. craftengine:/ce:)
         assertNotNull(org.bukkit.Material.matchMaterial(rawIcon),
                 "Invalid vanilla Material icon '" + rawIcon + "' on " + owner);
     }

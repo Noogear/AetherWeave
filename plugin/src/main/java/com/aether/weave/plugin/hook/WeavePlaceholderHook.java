@@ -179,7 +179,8 @@ public final class WeavePlaceholderHook implements AutoCloseable {
             CastingStanceManager.SlotView sv = views.get(slot - 1);
             return switch (field.trim().toLowerCase(Locale.ROOT)) {
                 case "id" -> sv.skillId() != null ? sv.skillId().asString() : "";
-                case "name" -> sv.plainName();
+                case "name" -> sv.plainName().isEmpty() && sv.skillId() != null
+                        ? WeaveTextHelper.stripTags(sv.richName()) : sv.plainName();
                 case "ready" -> sv.skillId() != null && sv.ready() ? "true" : "false";
                 case "cd" -> sv.ready() ? "0" : String.format(Locale.ROOT, "%.1f", sv.cooldownRemainingSec());
                 case "cd_pct" -> String.valueOf(sv.cooldownPercent());

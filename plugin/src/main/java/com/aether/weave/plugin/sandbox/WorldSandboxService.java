@@ -2,7 +2,7 @@ package com.aether.weave.plugin.sandbox;
 
 import com.aether.protection.combat.CombatProtectionProbe;
 import com.aether.runtime.scheduler.AetherScheduler;
-import com.aether.weave.plugin.sandbox.TempBlockService.ChunkKey;
+import com.aether.protection.sandbox.TempBlockService.ChunkKey;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 import org.bukkit.Bukkit;

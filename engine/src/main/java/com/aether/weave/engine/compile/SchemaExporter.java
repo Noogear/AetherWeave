@@ -54,7 +54,7 @@ public final class SchemaExporter {
         props.put("abstract", Map.of("type", "boolean"));
         props.put("name", Map.of("type", "string", "description", "MiniMessage display name or lang:<key>"));
         props.put("lore", Map.of("description", "Scalar string, list of lines, or { brief, detail }"));
-        props.put("icon", Map.of("type", "string", "description", "Vanilla Material or custom item spec (ce:/ia:/nexo:/oraxen:)"));
+        props.put("icon", Map.of("type", "string", "description", "Vanilla Material or CraftEngine custom item spec (craftengine:/ce:)"));
         props.put("max-level", Map.of("type", "integer", "minimum", 1));
         props.put("mode", propEnum("Progression mode (auto-inferred if omitted)", List.of("FIXED", "LEVELED", "TIERED", "MASTERY")));
         props.put("sockets", Map.of("oneOf", List.of(Map.of("type", "integer", "minimum", 0), Map.of("type", "string"))));

@@ -57,6 +57,7 @@ final class WeaveDialogViews {
             WeavePlayerManager.Session session,
             Player player,
             SkillDefinition skill,
+            @Nullable WeaveIconCache iconCache,
             HostCallbacks host
     ) {
         Locale loc = msgs.resolveLocale(player);
@@ -117,7 +118,7 @@ final class WeaveDialogViews {
         vars.put("discipline_id", skill.disciplineId().asString());
         vars.put("skill_name", WeaveTextHelper.resolveMarkup(msgs, loc, skill.display().name()));
         vars.put("detail_text", String.join("\n", lines));
-        vars.put("item", WeaveTextHelper.buildBukkitIcon(skill.display(), player));
+        vars.put("item", WeaveTextHelper.buildBukkitIcon(skill.display(), player, iconCache));
         vars.put("can_upgrade", lv < max);
         vars.put("is_learned", learned);
         vars.put("has_prefs", learned);
