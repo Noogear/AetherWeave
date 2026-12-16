@@ -4,6 +4,8 @@ import com.aether.config.diagnostic.ConfigDiagnostics;
 import com.aether.config.diagnostic.DiagnosticCategory;
 import com.aether.config.diagnostic.SpellingSuggester;
 import com.aether.config.node.ConfigNode;
+import com.aether.math.bound.UnitParser;
+import com.aether.text.placeholder.PapiSlotBinder;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.model.BehaviorSpec;
 import com.aether.weave.api.model.DisplayMeta;
@@ -11,7 +13,7 @@ import com.aether.weave.api.model.ProgressionMode;
 import com.aether.weave.api.model.SkillDefinition;
 import com.aether.weave.api.model.VarSpec;
 import com.aether.weave.api.model.WeaveSpecs.*;
-import com.aether.weave.api.tag.WeaveTag;
+import com.aether.runtime.tag.HierarchicalTag;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -77,7 +79,7 @@ final class SkillNormalizer {
         }
 
         DisplayMeta display = DomainNormalizer.parseDisplay(root, skillId.key());
-        Set<WeaveTag> tags = parseTags(root.child("tags"), diag, "tags");
+        Set<HierarchicalTag> tags = parseTags(root.child("tags"), diag, "tags");
         int priority = intVal(root, "priority", 0);
         Set<String> disableWorlds = new LinkedHashSet<>();
         for (String w : stringList(root.child("disable-worlds"))) {
@@ -94,7 +96,8 @@ final class SkillNormalizer {
                         "Trigger block '" + entry.key() + "' must be a YAML mapping");
                 continue;
             }
-            BehaviorSpec b = BehaviorNormalizer.parseBehavior(entry.key(), bm, priority, diag);
+            BehaviorSpec b = BehaviorNormalizer.parseBehavior(entry.key(), bm, priority,
+                    "skill." + disciplineId.key() + "." + skillId.key(), diag);
             if (b != null) {
                 if (b.minLevel() > 1) hasTieredMinLevel = true;
                 behaviors.add(b);
@@ -176,7 +179,7 @@ final class SkillNormalizer {
             ConfigNode val = e.value();
             if (val instanceof ConfigNode.ScalarNode s) {
                 String raw = s.value().toString().trim();
-                boolean hasPapi = PapiBinding.hasFormulaTokens(raw);
+                boolean hasPapi = PapiSlotBinder.hasFormulaTokens(raw);
                 boolean pct = !hasPapi && UnitParser.looksLikePercentage(raw);
                 boolean time = !hasPapi && UnitParser.looksLikeTime(raw);
                 out.put(key, new VarSpec(key, normalizeExprPreservingPapi(raw, time), null, null, pct, time, raw));
@@ -185,7 +188,7 @@ final class SkillNormalizer {
                 ConfigNode valueNode = vm.child("value");
                 if (valueNode != null) {
                     String raw = rawScalarStr(valueNode);
-                    boolean hasPapi = PapiBinding.hasFormulaTokens(raw);
+                    boolean hasPapi = PapiSlotBinder.hasFormulaTokens(raw);
                     boolean pct = !hasPapi && UnitParser.looksLikePercentage(raw);
                     boolean time = !hasPapi && UnitParser.looksLikeTime(raw);
                     out.put(key, new VarSpec(key, normalizeExprPreservingPapi(raw, time), null, unit, pct, time, raw));
@@ -197,7 +200,7 @@ final class SkillNormalizer {
                         if ("unit".equals(tk)) continue;
                         String rawExpr = rawScalarStr(te.value());
                         if (rawExpr == null) continue;
-                        boolean hasPapi = PapiBinding.hasFormulaTokens(rawExpr);
+                        boolean hasPapi = PapiSlotBinder.hasFormulaTokens(rawExpr);
                         if (!hasPapi && UnitParser.looksLikePercentage(rawExpr)) pct = true;
                         boolean entryTime = !hasPapi && UnitParser.looksLikeTime(rawExpr);
                         if (entryTime) time = true;

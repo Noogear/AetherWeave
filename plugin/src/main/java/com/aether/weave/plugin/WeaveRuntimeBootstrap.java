@@ -10,40 +10,49 @@ import com.aether.config.diagnostic.DiagnosticEntry;
 import com.aether.config.diagnostic.DiagnosticSeverity;
 import com.aether.config.paper.MessageBundle;
 import com.aether.config.yaml.YamlFormat;
-import com.aether.hook.DeferredPluginHook;
+import com.aether.item.CustomBlockRegistry;
 import com.aether.item.CustomContentReloadBridge;
+import com.aether.item.IconPrototypeCache;
+import com.aether.item.VanillaSmeltResolver;
 import com.aether.kernel.ModuleContext;
 import com.aether.kernel.ReloadCoordinator;
 import com.aether.kernel.ReloadPrepared;
+import com.aether.packet.fx.FxBudget;
 import com.aether.packet.hud.HudArbitrator;
 import com.aether.protection.ProtectionService;
 import com.aether.protection.combat.CombatProtectionProbe;
 import com.aether.runtime.scheduler.AetherScheduler;
 import com.aether.trigger.filter.PlacedBlockTracker;
+import com.aether.math.bound.BoundNumber;
 import com.aether.weave.api.AetherWeaveApi;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.event.WeaveEvents;
 import com.aether.weave.api.model.BehaviorSpec;
+import com.aether.weave.api.model.SkillDefinition;
 import com.aether.weave.api.model.TriggerSpec;
+import com.aether.weave.api.model.WeaveSpecs.ManagedBlockSpec;
 import com.aether.weave.api.profile.ProfileModels.DisciplineProgress;
 import com.aether.weave.api.profile.ProfileModels.LoadoutSpec;
-import com.aether.weave.api.spi.BoundNumber;
 import com.aether.weave.api.spi.StrandRuntime.TriggerPayload;
 import com.aether.weave.content.BuiltinContentPack;
-import com.aether.weave.engine.antiexploit.AntiExploitEngine;
-import com.aether.weave.engine.antiexploit.NoveltyXpTracker;
+import com.aether.trigger.bus.DynamicEventMapper;
+import com.aether.trigger.debug.ExecutionTraceRecorder;
+import com.aether.trigger.filter.NoveltyXpTracker;
+import com.aether.trigger.filter.PressureDecayTracker;
 import com.aether.weave.engine.augment.AugmentCompiler;
 import com.aether.weave.engine.compile.SchemaExporter;
 import com.aether.weave.engine.compile.WeaveCompiler;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
+import com.aether.weave.plugin.studio.WeaveStudioManifestContributor;
+import com.aether.runtime.studio.StudioDevBridgeRegistry;
+import com.aether.trigger.meta.StudioManifestExporter;
 import com.aether.weave.engine.graph.GraphCompiler;
 import com.aether.weave.engine.graph.GraphCompiler.CompiledTree;
 import com.aether.weave.engine.registry.DefaultStrandRegistry;
 import com.aether.weave.engine.runtime.BehaviorPlanCompiler;
 import com.aether.weave.engine.runtime.CompiledBehaviorPlan;
 import com.aether.weave.engine.runtime.CompiledPlayerWeave;
-import com.aether.weave.engine.runtime.FxBudget;
-import com.aether.weave.engine.trace.WeaveTraceRecorder;
+import com.aether.weave.engine.trace.WeaveTrace;
 import com.aether.weave.plugin.command.WeaveCommand;
 import com.aether.weave.plugin.hook.WeaveAddonLoader;
 import com.aether.weave.plugin.hook.WeavePlaceholderHook;
@@ -52,7 +61,6 @@ import com.aether.weave.plugin.loom.LoomBlockListener;
 import com.aether.weave.plugin.loom.RuneForgeService;
 import com.aether.weave.plugin.loom.RuneItemService;
 import com.aether.weave.plugin.runtime.ChargeStateMachine;
-import com.aether.weave.plugin.runtime.EventMappingBinder;
 import com.aether.weave.plugin.runtime.EventSubscriptionHub;
 import com.aether.weave.plugin.runtime.HostWeaveServices;
 import com.aether.weave.plugin.runtime.MidairJumpGuard;
@@ -61,7 +69,6 @@ import com.aether.weave.plugin.runtime.PluginCompileSupport;
 import com.aether.weave.plugin.runtime.ReadyWindowTracker;
 import com.aether.weave.plugin.runtime.ToggleController;
 import com.aether.weave.plugin.runtime.TriggerDispatcher;
-import com.aether.weave.plugin.runtime.VanillaSmeltResolver;
 import com.aether.weave.plugin.runtime.WeaveAdvancementSignals;
 import com.aether.weave.plugin.runtime.WeavePlayerManager;
 import com.aether.weave.plugin.runtime.XpSourceRouter;
@@ -70,15 +77,14 @@ import com.aether.weave.plugin.runtime.primitives.CombatEffects;
 import com.aether.weave.plugin.runtime.triggers.BuiltinTriggerChannels;
 import com.aether.weave.plugin.sandbox.CuePlayer;
 import com.aether.weave.plugin.sandbox.HistoryRewindBuffer;
-import com.aether.weave.plugin.sandbox.ManagedBlockService;
+import com.aether.protection.sandbox.ManagedBlockService;
+import com.aether.protection.sandbox.ManagedBlockService.ManagedBlockPolicy;
 import com.aether.packet.visual.PrivateVisualService;
 import com.aether.protection.sandbox.TempBlockService;
 import com.aether.weave.plugin.sandbox.VirtualDecoyService;
 import com.aether.weave.plugin.sandbox.WorldSandboxService;
 import com.aether.weave.plugin.storage.WeaveStorage;
 import com.aether.weave.plugin.ui.HudCompositor;
-import com.aether.weave.plugin.ui.PacketEventsHudBridge;
-import com.aether.weave.plugin.ui.WeaveIconCache;
 import com.aether.weave.plugin.ui.WeaveMenuAndDialogHost;
 import com.aether.weave.plugin.ui.WeaveProjectionProvider;
 import org.bukkit.Bukkit;
@@ -134,7 +140,7 @@ final class WeaveRuntimeBootstrap {
     private volatile ReloadCoordinator reloadCoordinator;
     private volatile WeaveConfigLoader.LoadedConfig bootConfig = WeaveConfigLoader.LoadedConfig.DEFAULTS;
     CombatEffects combatEffects;
-    WeaveIconCache iconCache;
+    IconPrototypeCache iconCache;
 
     ConfigManager configManager;
     volatile MessageBundle messages;
@@ -145,7 +151,7 @@ final class WeaveRuntimeBootstrap {
     WeaveAdvancementSignals advancementSignals;
     WeavePlayerManager playerManager;
     WeaveMenuAndDialogHost uiHost;
-    EventMappingBinder eventMapper;
+    DynamicEventMapper eventMapper;
     AetherCommands commands;
 
     ProtectionService blockProtection;
@@ -159,9 +165,9 @@ final class WeaveRuntimeBootstrap {
     WorldSandboxService worldSandbox;
     FxBudget fxBudget;
     CuePlayer cuePlayer;
-    AntiExploitEngine.PressureDecayTracker antiExploit;
+    PressureDecayTracker antiExploit;
     NoveltyXpTracker noveltyXp;
-    WeaveTraceRecorder tracer;
+    ExecutionTraceRecorder<WeaveKey, WeaveTrace.Entry> tracer;
     private final AtomicReference<PluginCompileSupport> compileSupportRef =
             new AtomicReference<>(new PluginCompileSupport(WeaveRegistrySnapshot.RuntimeRules.DEFAULTS));
     private final VanillaSmeltResolver smeltResolver = new VanillaSmeltResolver();
@@ -173,7 +179,6 @@ final class WeaveRuntimeBootstrap {
     TriggerDispatcher triggerDispatcher;
     WeaveAddonLoader addonLoader;
     WeavePlaceholderHook placeholderHook;
-    volatile @Nullable PacketEventsHudBridge packetHudBridge;
     CastingStanceManager castingStance;
     RuneItemService runeItems;
     RuneForgeService runeForge;
@@ -195,7 +200,7 @@ final class WeaveRuntimeBootstrap {
         Path dataDir = plugin.getDataFolder().toPath();
         builtinPack.registerPrimitives(strandRegistry);
         this.combatEffects = ctx.track(BuiltinPrimitives.registerManaged(strandRegistry));
-        this.iconCache = ctx.track(new WeaveIconCache());
+        this.iconCache = ctx.track(new IconPrototypeCache());
         WeaveConfigLoader.extractMissingDefaults(
                 dataDir, builtinPack.defaultYamlResources(), this::openDefaultResource, plugin.getSLF4JLogger());
 
@@ -228,17 +233,6 @@ final class WeaveRuntimeBootstrap {
         this.scheduler = ctx.track(new AetherScheduler(plugin));
         this.hud = ctx.track(new HudCompositor());
         this.hud.attachArbitrator(HudArbitrator.sharedOrLocal(plugin));
-        ctx.track(DeferredPluginHook.whenEnabled(plugin, "packetevents", () -> {
-            PacketEventsHudBridge installed = PacketEventsHudBridge.tryInstall(this.hud, plugin.getSLF4JLogger());
-            this.packetHudBridge = installed;
-            if (installed != null && bootConfig.hud().present()) {
-                installed.setExternalActionBarManager(
-                        WeaveConfigLoader.resolveExternalHudManaged(bootConfig.hud().externalActionBarManager(), this.hud));
-            }
-        }, () -> {
-            this.packetHudBridge = null;
-            this.hud.setTransport(HudCompositor.Transport.BUKKIT);
-        }));
         ctx.onReload(this::prepareContentReload);
     }
 
@@ -280,12 +274,12 @@ final class WeaveRuntimeBootstrap {
                 playerManager, advTracker, snapshotRef::get, treesRef::get, () -> messages,
                 iconCache, plugin.getSLF4JLogger()
         ));
-        this.eventMapper = new EventMappingBinder(plugin, plugin.getSLF4JLogger());
+        this.eventMapper = new DynamicEventMapper(plugin, plugin.getSLF4JLogger());
 
         this.blockProtection = ProtectionService.sharedOrLocal(plugin, plugin.getSLF4JLogger(), "aetherweave.bypass.protection");
         this.combatProtection = CombatProtectionProbe.sharedOrLocal(plugin, blockProtection, "aetherweave.bypass.protection");
-        this.managedBlocks = new ManagedBlockService(plugin);
-        this.managedBlocks.reloadSpecs(snap);
+        this.managedBlocks = new ManagedBlockService(plugin, CustomBlockRegistry::matches);
+        reloadManagedBlockPolicies(snap);
         this.placedBlocks = com.aether.trigger.TriggerService.sharedOrLocal(plugin).placedBlocks();
 
         var rules = snap.runtimeRules();
@@ -303,7 +297,7 @@ final class WeaveRuntimeBootstrap {
         this.worldSandbox.setOnLinksUsed(this::ensureWorldSandboxListener);
         syncSandboxListeners(snap);
 
-        this.fxBudget = new FxBudget();
+        this.fxBudget = FxBudget.sharedOrLocal(plugin);
         com.aether.packet.PacketDispatcher cueDispatcher = null;
         com.aether.packet.SpatialViewerTracker viewerTracker = null;
         try {
@@ -318,10 +312,10 @@ final class WeaveRuntimeBootstrap {
         } catch (Throwable ignored) {
         }
         this.cuePlayer = new CuePlayer(fxBudget, hud, cueDispatcher, viewerTracker);
-        this.antiExploit = new AntiExploitEngine.PressureDecayTracker();
+        this.antiExploit = new PressureDecayTracker();
         this.noveltyXp = new NoveltyXpTracker();
         bootConfig.applyAntiExploit(antiExploit);
-        this.tracer = new WeaveTraceRecorder(256);
+        this.tracer = WeaveTrace.newRecorder(256);
         ctx.onClose(tracer::clearAll);
         this.hostServices = new HostWeaveServices(
                 plugin, scheduler, playerManager,
@@ -397,7 +391,7 @@ final class WeaveRuntimeBootstrap {
         this.runeForge.setAdvancementSignals(advancementSignals);
         this.loomBlockListener = new LoomBlockListener(p -> uiHost.openLoom(p));
         uiHost.attachLoomServices(runeItems, runeForge, castingStance);
-        bootConfig.applyHudAndLoom(hud, packetHudBridge, castingStance, chargeMachine, loomBlockListener, runeItems, uiHost);
+        bootConfig.applyHudAndLoom(hud, castingStance, chargeMachine, loomBlockListener, runeItems, uiHost);
         ctx.registerListener(castingStance);
         ctx.registerListener(runeItems);
         ctx.registerListener(loomBlockListener);
@@ -409,6 +403,25 @@ final class WeaveRuntimeBootstrap {
 
         this.placeholderHook = ctx.track(new WeavePlaceholderHook(plugin, playerManager, snapshotRef::get, castingStance, noveltyXp));
         registerCommands();
+        ctx.track(StudioDevBridgeRegistry.sharedOrLocal(plugin).register(plugin,
+                StudioDevBridgeRegistry.PluginEndpoint.builder(plugin.getName())
+                        .reloadHandler(_ -> {
+                            var report = reloadAll();
+                            return report.success()
+                                    ? StudioDevBridgeRegistry.ReloadOutcome.success("Reloaded " + report.skills() + " skills")
+                                    : StudioDevBridgeRegistry.ReloadOutcome.failure(report.summary());
+                        })
+                        .dialogPreviewer(uiHost::previewDialogYaml)
+                        .menuPreviewer(uiHost::previewMenuYaml)
+                        .dialogIds(uiHost::dialogIds)
+                        .menuIds(uiHost::menuIds)
+                        .build()));
+        ctx.registerListener(new org.bukkit.event.Listener() {
+            @org.bukkit.event.EventHandler
+            public void onServerLoad(org.bukkit.event.server.ServerLoadEvent event) {
+                exportStudioManifest();
+            }
+        });
 
         try {
             exportSchemas();
@@ -418,7 +431,6 @@ final class WeaveRuntimeBootstrap {
 
         long saveSec = snap.settings().autoSaveSeconds();
         ctx.scheduler().runAsyncTimer(_ -> playerManager.flushDirtyBatchAsync(256), saveSec, saveSec, TimeUnit.SECONDS);
-        ctx.scheduler().runAsyncTimer(_ -> refreshFxBudgetFromTps(), 5L, 5L, TimeUnit.SECONDS);
 
         for (Player p : Bukkit.getOnlinePlayers()) {
             playerManager.loadOnlinePlayer(p);
@@ -519,7 +531,7 @@ final class WeaveRuntimeBootstrap {
             staged.config().applyAntiExploit(antiExploit);
             advTracker.rebuildRootIndex(staged.trees());
             if (advancementSignals != null) advancementSignals.reload();
-            managedBlocks.reloadSpecs(next);
+            reloadManagedBlockPolicies(next);
             syncSandboxListeners(next);
             triggerDispatcher.rebindAll(next, staged.compileSupport());
             try {
@@ -539,7 +551,7 @@ final class WeaveRuntimeBootstrap {
                 StagedReload staged = stagedReload.get();
                 if (staged == null) return;
                 staged.config().applyHudAndLoom(
-                        hud, packetHudBridge, castingStance, chargeMachine, loomBlockListener, runeItems, uiHost);
+                        hud, castingStance, chargeMachine, loomBlockListener, runeItems, uiHost);
             }
 
             @Override
@@ -551,6 +563,7 @@ final class WeaveRuntimeBootstrap {
                 } catch (IOException ex) {
                     plugin.getSLF4JLogger().warn("Failed refreshing JSON Schemas: {}", ex.getMessage());
                 }
+                exportStudioManifest();
                 WeaveRegistrySnapshot next = staged.snapshot();
                 Bukkit.getPluginManager().callEvent(new WeaveEvents.ReloadEvent(
                         next.disciplines().size(), next.skills().size(), next.augments().size()));
@@ -559,6 +572,15 @@ final class WeaveRuntimeBootstrap {
                         staged.warnings(), 0, System.currentTimeMillis() - staged.startMs(), ""));
             }
         };
+    }
+
+    private void exportStudioManifest() {
+        try {
+            StudioManifestExporter.export(plugin, plugin.getDataFolder().toPath(), null, hostServices.actionRegistry(),
+                    new WeaveStudioManifestContributor(strandRegistry, snapshotRef.get(), uiHost));
+        } catch (Exception ex) {
+            plugin.getSLF4JLogger().warn("Failed to export Studio manifest", ex);
+        }
     }
 
     List<Path> exportSchemas() throws IOException {
@@ -600,6 +622,18 @@ final class WeaveRuntimeBootstrap {
         commands.registerSuggester("core", "weave:presets", SuggestionSource.staticStrings("passive", "active", "toggle", "keystone"));
         commands.register("core", new WeaveCommand(plugin));
         commands.attachToLifecycle();
+    }
+
+    private void reloadManagedBlockPolicies(WeaveRegistrySnapshot snapshot) {
+        List<ManagedBlockPolicy> policies = new ArrayList<>();
+        for (SkillDefinition s : snapshot.skills().values()) {
+            for (ManagedBlockSpec mb : s.managedBlocks()) {
+                policies.add(new ManagedBlockPolicy(
+                        mb.id(), mb.externalBlocks(), mb.vanillaBlocks(),
+                        mb.protectPiston(), mb.protectExplosion(), true));
+            }
+        }
+        managedBlocks.reloadPolicies(policies);
     }
 
     private void syncSandboxListeners(WeaveRegistrySnapshot snap) {
@@ -644,33 +678,14 @@ final class WeaveRuntimeBootstrap {
                     ? raw : AugmentCompiler.applyAll(raw, req.augments(), discount, snap.runtimeRules().augmentPenaltyDiscount());
             CompiledBehaviorPlan plan = BehaviorPlanCompiler.compileBehavior(
                     snap, strandRegistry, compileSupportRef.get(), req.skill(), rewritten, req.level(), 1L,
-                    resolved.constants(), resolved.dynamicExprs(), BoundNumber.ZERO, 1);
+                    resolved.constants(), resolved.dynamicExprs(), BoundNumber.zero(), 1);
             CompiledPlayerWeave.BoundBehavior synth = new CompiledPlayerWeave.BoundBehavior(
                     req.skill(), rewritten, req.level(), -1, resolved.constants(), resolved.dynamicExprs(),
-                    BoundNumber.ZERO, 1, 1L, plan);
+                    BoundNumber.zero(), 1, 1L, plan);
             pipelineRunner.execute(synth, session, new TriggerPayload(player, "preview"));
             messages.sendArgs(player, "preview.cast-sent", "skill", req.skill().id().asString(), "level", req.level());
             return;
         }
         messages.send(player, "preview.no-behavior");
-    }
-
-    private void refreshFxBudgetFromTps() {
-        if (fxBudget == null) return;
-        try {
-            double[] tps = Bukkit.getTPS();
-            if (tps != null && tps.length > 0 && Double.isFinite(tps[0]) && tps[0] > 0.0) {
-                fxBudget.updateFromTps(tps[0]);
-                return;
-            }
-        } catch (UnsupportedOperationException | NoSuchMethodError ignored) {
-        }
-        try {
-            double mspt = Bukkit.getAverageTickTime();
-            if (Double.isFinite(mspt) && mspt > 0.0) {
-                fxBudget.updateFromTps(Math.min(20.0, 1000.0 / mspt));
-            }
-        } catch (UnsupportedOperationException | NoSuchMethodError ignored) {
-        }
     }
 }

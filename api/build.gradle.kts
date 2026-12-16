@@ -5,6 +5,7 @@ plugins {
 dependencies {
     compileOnlyApi(libs.paper.api)
     api(libs.aether.math)
+    api(libs.aether.runtime)
     api(libs.aether.action)
     api(libs.aether.config)
     compileOnlyApi(libs.jetbrains.annotations)

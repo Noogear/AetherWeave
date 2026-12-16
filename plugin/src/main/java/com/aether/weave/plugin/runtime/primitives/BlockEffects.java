@@ -1,14 +1,14 @@
 package com.aether.weave.plugin.runtime.primitives;
 
-import com.aether.weave.api.spi.BoundNumber;
+import com.aether.math.bound.BoundNumber;
 import com.aether.weave.api.spi.BoundValues.BoundValue;
 import com.aether.weave.api.spi.ParamReader;
-import com.aether.weave.api.spi.PrimitiveMetadata;
-import com.aether.weave.api.spi.PrimitiveMetadata.Category;
-import com.aether.weave.api.spi.PrimitiveMetadata.ParamSchema;
+import com.aether.weave.api.spi.ParamKey;
+import com.aether.action.meta.ParamType;
+import com.aether.action.meta.RefKinds;
 import com.aether.weave.api.spi.PrimitiveMetadata.StrandRegistry;
 import com.aether.weave.api.spi.StrandRuntime.CompiledEffect;
-import com.aether.weave.api.spi.StrandRuntime.EffectCompiler;
+import com.aether.weave.api.spi.StrandRuntime.VarScope;
 import com.aether.weave.api.spi.StrandRuntime.InvocationContext;
 import com.aether.weave.api.spi.WeaveCapabilities.ManagedBlockCapability;
 import com.aether.weave.api.spi.WeaveCapabilities.PlacedBlockCapability;
@@ -26,7 +26,6 @@ import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.BlockStateMeta;
 
-import java.util.Locale;
 import java.util.Map;
 import java.util.function.Predicate;
 
@@ -93,7 +92,9 @@ public final class BlockEffects {
     private BlockEffects() {}
 
     public static void registerAll(StrandRegistry reg) {
-        bind(reg, "mark_block", "Mark target blocks under a managed-block ID", (node, cctx) -> {
+        reg.effect("mark_block").describe("Mark target blocks under a managed-block ID")
+                .params(ParamKey.ref("value", RefKinds.WEAVE_MANAGED_BLOCK)).shorthand("value")
+                .bind((node, cctx) -> {
             String id = cctx.params(node.params()).str("value", "default");
             ManagedBlockCapability bound = cctx.capability(ManagedBlockCapability.class);
             return (ctx, targets) -> {
@@ -108,7 +109,8 @@ public final class BlockEffects {
             };
         });
 
-        bind(reg, "unmark_block", "Remove managed-block markers from target blocks", (_, cctx) -> {
+        reg.effect("unmark_block").describe("Remove managed-block markers from target blocks")
+                .bind((_, cctx) -> {
             ManagedBlockCapability bound = cctx.capability(ManagedBlockCapability.class);
             return (ctx, targets) -> {
                 if (targets.blocks == null || targets.blocks.isEmpty()) return 0;
@@ -122,13 +124,18 @@ public final class BlockEffects {
             };
         });
 
-        bind(reg, "temp_block", "Place anti-dupe temporary blocks across target set", (node, cctx) -> {
+        var tempBlockDuration = ParamKey.ticks("duration", 80L);
+        var tempBlockDurationMultiplier = ParamKey.formula("duration_multiplier", 1.0).advanced();
+        var tempBlockPhysics = ParamKey.bool("physics", false).advanced();
+        reg.effect("temp_block").describe("Place anti-dupe temporary blocks across target set")
+                .params(tempBlockDuration, tempBlockDurationMultiplier, tempBlockPhysics, ParamKey.raw("material", ParamType.BLOCK_SPEC).required())
+                .bind((node, cctx) -> {
             ParamReader pr = cctx.params(node.params());
             Object rawMat = pr.raw("material");
             BoundValue<Material> matVal = cctx.value(rawMat != null ? rawMat : "SNOW", null, BlockEffects::matchPlaceableBlock);
             if (matVal.isConstant() && matVal.constantValue() == null) return CompiledEffect.NOOP;
-            BoundNumber bEffDur = pr.ticks("duration", 80L).multiply(pr.num("duration_multiplier", 1.0)).clamped(10.0, Double.POSITIVE_INFINITY);
-            boolean physics = pr.bool("physics", false);
+            BoundNumber<VarScope> bEffDur = tempBlockDuration.read(node.params(), cctx).multiply(tempBlockDurationMultiplier.read(node.params(), cctx)).clamped(10.0, Double.POSITIVE_INFINITY);
+            boolean physics = tempBlockPhysics.read(node.params(), cctx);
             TempBlockCapability boundTb = cctx.capability(TempBlockCapability.class);
             return (ctx, targets) -> {
                 if (targets.blocks == null || targets.blocks.isEmpty()) return 0;
@@ -145,48 +152,50 @@ public final class BlockEffects {
             };
         });
 
-        reg.registerEffect(new PrimitiveMetadata("replace_blocks_temp", Category.EFFECT,
-                "Temporarily replace matching blocks in a horizontal disc or square around an anchor",
-                Map.of("material", ParamSchema.of("string", "Replacement temporary block material", true),
-                        "only", ParamSchema.of("string", "Source block material or #group filter", true),
-                        "anchor", ParamSchema.enumOf("Anchor position", false, "actor", "actor_below", "target", "origin"),
-                        "radius", ParamSchema.of("string", "Horizontal radius", false),
-                        "shape", ParamSchema.enumOf("Footprint shape", false, "circle", "square"),
-                        "duration", ParamSchema.of("string", "Temporary block lifetime", false)), false),
-                (node, cctx) -> {
-                    ParamReader pr = cctx.params(node.params());
-                    BoundValue<Material> matVal = pr.value("material", null, BlockEffects::matchPlaceableBlock);
-                    if (matVal.isConstant() && matVal.constantValue() == null) return CompiledEffect.NOOP;
-                    Predicate<Material> only = cctx.blockMatcher(pr.str("only", "AIR"));
-                    AnchorMode anchor = AnchorMode.parse(pr.lower("anchor", "origin"));
-                    FootprintShape shape = FootprintShape.parse(pr.lower("shape", "circle"));
-                    BoundNumber bRad = pr.num("radius", 1.0).clamped(0.0, 6.0);
-                    BoundNumber bEffDur = pr.ticks("duration", 80L).multiply(pr.num("duration_multiplier", 1.0)).clamped(10.0, Double.POSITIVE_INFINITY);
-                    int hardMax = cctx.hardMaxBlocks();
-                    TempBlockCapability boundTb = cctx.capability(TempBlockCapability.class);
-                    return (ctx, _) -> {
-                        Material mat = matVal.resolve(ctx);
-                        TempBlockCapability tb = boundTb != null ? boundTb : ctx.services().capabilityOrNull(TempBlockCapability.class);
-                        if (mat == null || tb == null) return 0;
-                        Block center = anchor.resolve(ctx).getBlock();
-                        int r = (int) Math.round(bRad.eval(ctx.vars()));
-                        int rSq = r * r + 1;
-                        long dur = Math.round(bEffDur.eval(ctx.vars()));
-                        int placed = 0;
-                        for (int dx = -r; dx <= r && placed < hardMax; dx++) {
-                            for (int dz = -r; dz <= r && placed < hardMax; dz++) {
-                                if (!shape.contains(dx, dz, rSq)) continue;
-                                Block b = center.getRelative(dx, 0, dz);
-                                if (only.test(b.getType()) && tb.place(ctx.actor(), b.getLocation(), mat, dur, false)) {
-                                    placed++;
-                                }
-                            }
+        var replaceBlocksTempRadius = ParamKey.formula("radius", 1.0, 0.0, 6.0);
+        var replaceBlocksTempDuration = ParamKey.ticks("duration", 80L);
+        var replaceBlocksTempDurationMultiplier = ParamKey.formula("duration_multiplier", 1.0).advanced();
+        var replaceBlocksTempAnchor = ParamKey.enumOf("anchor", AnchorMode.class, AnchorMode.ORIGIN);
+        var replaceBlocksTempShape = ParamKey.enumOf("shape", FootprintShape.class, FootprintShape.CIRCLE);
+        reg.effect("replace_blocks_temp").describe("Temporarily replace matching blocks in a horizontal disc or square around an anchor")
+                .params(replaceBlocksTempRadius, replaceBlocksTempDuration, replaceBlocksTempDurationMultiplier, replaceBlocksTempAnchor, replaceBlocksTempShape, ParamKey.raw("material", ParamType.BLOCK_SPEC).required(), ParamKey.raw("only", ParamType.BLOCK_SPEC))
+                .bind((node, cctx) -> {
+            ParamReader pr = cctx.params(node.params());
+            BoundValue<Material> matVal = pr.value("material", null, BlockEffects::matchPlaceableBlock);
+            if (matVal.isConstant() && matVal.constantValue() == null) return CompiledEffect.NOOP;
+            Predicate<Material> only = cctx.blockMatcher(pr.str("only", "AIR"));
+            AnchorMode anchor = replaceBlocksTempAnchor.read(node.params(), cctx);
+            FootprintShape shape = replaceBlocksTempShape.read(node.params(), cctx);
+            BoundNumber<VarScope> bRad = replaceBlocksTempRadius.read(node.params(), cctx);
+            BoundNumber<VarScope> bEffDur = replaceBlocksTempDuration.read(node.params(), cctx).multiply(replaceBlocksTempDurationMultiplier.read(node.params(), cctx)).clamped(10.0, Double.POSITIVE_INFINITY);
+            int hardMax = cctx.hardMaxBlocks();
+            TempBlockCapability boundTb = cctx.capability(TempBlockCapability.class);
+            return (ctx, _) -> {
+                Material mat = matVal.resolve(ctx);
+                TempBlockCapability tb = boundTb != null ? boundTb : ctx.services().capabilityOrNull(TempBlockCapability.class);
+                if (mat == null || tb == null) return 0;
+                Block center = anchor.resolve(ctx).getBlock();
+                int r = (int) Math.round(bRad.eval(ctx.vars()));
+                int rSq = r * r + 1;
+                long dur = Math.round(bEffDur.eval(ctx.vars()));
+                int placed = 0;
+                for (int dx = -r; dx <= r && placed < hardMax; dx++) {
+                    for (int dz = -r; dz <= r && placed < hardMax; dz++) {
+                        if (!shape.contains(dx, dz, rSq)) continue;
+                        Block b = center.getRelative(dx, 0, dz);
+                        if (only.test(b.getType()) && tb.place(ctx.actor(), b.getLocation(), mat, dur, false)) {
+                            placed++;
                         }
-                        return placed;
-                    };
-                });
+                    }
+                }
+                return placed;
+            };
 
-        bind(reg, "break_blocks", "Break target blocks respecting protection, placed-block, and internal-break guards", (node, cctx) -> {
+        });
+
+        reg.effect("break_blocks").describe("Break target blocks respecting protection, placed-block, and internal-break guards")
+                .params(ParamKey.raw("ignore-placed", ParamType.BOOLEAN))
+                .bind((node, cctx) -> {
             PlacedBlockCapability boundPlaced = cctx.capability(PlacedBlockCapability.class);
             boolean ignorePlaced = cctx.params(node.params()).bool("ignore-placed", cctx.ignorePlacedBlocks());
             return (ctx, targets) -> {
@@ -218,7 +227,8 @@ public final class BlockEffects {
             };
         });
 
-        bind(reg, "place_from_inventory", "Place one block from off-hand beneath actor feet", (_, _) -> (ctx, _) -> {
+        reg.effect("place_from_inventory").describe("Place one block from off-hand beneath actor feet")
+                .bind((_, _) -> (ctx, _) -> {
             Block below = ctx.actor().getLocation().subtract(0, 1, 0).getBlock();
             if (!below.getType().isAir() || !ctx.services().canPlaceBlock(ctx.actor(), below.getLocation())) return 0;
             ItemStack off = ctx.actor().getInventory().getItemInOffHand();
@@ -229,7 +239,8 @@ public final class BlockEffects {
             return 1;
         });
 
-        bind(reg, "replant", "Replant broken ageable crop at age 0 next tick", (_, _) -> (ctx, _) -> {
+        reg.effect("replant").describe("Replant broken ageable crop at age 0 next tick")
+                .bind((_, _) -> (ctx, _) -> {
             Block eb = ctx.eventBlock();
             if (eb == null || !(eb.getBlockData() instanceof Ageable)) return 0;
             Material crop = eb.getType();
@@ -250,9 +261,13 @@ public final class BlockEffects {
             return 1;
         });
 
-        bind(reg, "bonemeal", "Advance growth age of nearby crops", (node, cctx) -> {
-            BoundNumber bRad = cctx.number(node.params().getOrDefault("radius", node.params().get("value")), 3.0);
-            BoundNumber bSteps = cctx.number(node.params().get("stages"), 1.0);
+        var bonemealRadius = ParamKey.formula("radius", 3.0).alias("value");
+        var bonemealStages = ParamKey.formula("stages", 1.0);
+        reg.effect("bonemeal").describe("Advance growth age of nearby crops")
+                .params(bonemealRadius, bonemealStages).shorthand("radius")
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bRad = bonemealRadius.read(node.params(), cctx);
+            BoundNumber<VarScope> bSteps = bonemealStages.read(node.params(), cctx);
             return (ctx, _) -> {
                 int r = bRad.evalInt(ctx.vars(), 1, 6);
                 int stages = bSteps.evalInt(ctx.vars(), 1, 7);
@@ -275,17 +290,20 @@ public final class BlockEffects {
             };
         });
 
-        bind(reg, "auto_smelt", "Flag current block break to smelt drops via FurnaceRecipe registry", (_, _) -> (ctx, _) -> {
+        reg.effect("auto_smelt").describe("Flag current block break to smelt drops via FurnaceRecipe registry")
+                .bind((_, _) -> (ctx, _) -> {
             ctx.setAutoSmelt(true);
             return 1;
         });
 
-        bind(reg, "drop_to_inventory", "Flag current block break to route drops directly into inventory", (_, _) -> (ctx, _) -> {
+        reg.effect("drop_to_inventory").describe("Flag current block break to route drops directly into inventory")
+                .bind((_, _) -> (ctx, _) -> {
             ctx.setDropToInventory(true);
             return 1;
         });
 
-        bind(reg, "silk_spawner", "Drop spawner preserving its configured spawned entity type", (_, _) -> (ctx, _) -> {
+        reg.effect("silk_spawner").describe("Drop spawner preserving its configured spawned entity type")
+                .bind((_, _) -> (ctx, _) -> {
             Block eb = ctx.eventBlock();
             if (eb == null || eb.getType() != Material.SPAWNER) return 0;
             if (!(eb.getState() instanceof CreatureSpawner cs)) return 0;
@@ -303,42 +321,42 @@ public final class BlockEffects {
             return 1;
         });
 
-        reg.registerEffect(new PrimitiveMetadata("morph", Category.EFFECT,
-                "Toggle baby/adult entity age and/or advance event block along a configured runtime.block-cycles entry",
-                Map.of("toggle-age", ParamSchema.of("boolean", "Flip Ageable living entities between baby and adult", false),
-                        "cycle", ParamSchema.of("string", "Block transition cycle ID from config.yml runtime.block-cycles", false)), false),
-                (node, cctx) -> {
-                    Map<String, Object> p = node.params();
-                    boolean toggleAge = Boolean.parseBoolean(String.valueOf(p.getOrDefault("toggle-age", false)));
-                    java.util.EnumMap<Material, Material> merged = new java.util.EnumMap<>(Material.class);
-                    if (p.get("cycle") != null) {
-                        merged.putAll(cctx.blockCycle(p.get("cycle").toString()));
+        reg.effect("morph").describe("Toggle baby/adult entity age and/or advance event block along a configured runtime.block-cycles entry")
+                .params(ParamKey.raw("toggle-age", ParamType.BOOLEAN), ParamKey.raw("cycle", ParamType.STRING), ParamKey.raw("cycles", ParamType.LIST))
+                .bind((node, cctx) -> {
+            Map<String, Object> p = node.params();
+            boolean toggleAge = Boolean.parseBoolean(String.valueOf(p.getOrDefault("toggle-age", false)));
+            java.util.EnumMap<Material, Material> merged = new java.util.EnumMap<>(Material.class);
+            if (p.get("cycle") != null) {
+                merged.putAll(cctx.blockCycle(p.get("cycle").toString()));
+            }
+            if (p.get("cycles") instanceof java.util.List<?> list) {
+                for (Object item : list) {
+                    if (item != null) merged.putAll(cctx.blockCycle(item.toString()));
+                }
+            }
+            Map<Material, Material> transitions = merged.isEmpty() ? Map.of() : java.util.Collections.unmodifiableMap(merged);
+            return (ctx, _) -> {
+                if (toggleAge && ctx.primaryEntity() instanceof org.bukkit.entity.Ageable age) {
+                    if (age.isAdult()) age.setBaby();
+                    else age.setAdult();
+                    return 1;
+                }
+                Block eb = ctx.eventBlock();
+                if (eb != null && !transitions.isEmpty() && ctx.services().canBreakBlock(ctx.actor(), eb)) {
+                    Material next = transitions.get(eb.getType());
+                    if (next != null) {
+                        eb.setType(next, true);
+                        return 1;
                     }
-                    if (p.get("cycles") instanceof java.util.List<?> list) {
-                        for (Object item : list) {
-                            if (item != null) merged.putAll(cctx.blockCycle(item.toString()));
-                        }
-                    }
-                    Map<Material, Material> transitions = merged.isEmpty() ? Map.of() : java.util.Collections.unmodifiableMap(merged);
-                    return (ctx, _) -> {
-                        if (toggleAge && ctx.primaryEntity() instanceof org.bukkit.entity.Ageable age) {
-                            if (age.isAdult()) age.setBaby();
-                            else age.setAdult();
-                            return 1;
-                        }
-                        Block eb = ctx.eventBlock();
-                        if (eb != null && !transitions.isEmpty() && ctx.services().canBreakBlock(ctx.actor(), eb)) {
-                            Material next = transitions.get(eb.getType());
-                            if (next != null) {
-                                eb.setType(next, true);
-                                return 1;
-                            }
-                        }
-                        return 0;
-                    };
-                });
+                }
+                return 0;
+            };
 
-        bind(reg, "smart_tool_swap", "Select hotbar slot yielding highest native Paper destroy speed for event block", (_, _) -> (ctx, _) -> {
+        });
+
+        reg.effect("smart_tool_swap").describe("Select hotbar slot yielding highest native Paper destroy speed for event block")
+                .bind((_, _) -> (ctx, _) -> {
             Block eb = ctx.eventBlock();
             if (eb == null) return 0;
             var inv = ctx.actor().getInventory();
@@ -375,7 +393,4 @@ public final class BlockEffects {
         return block.getDestroySpeed(item, true);
     }
 
-    private static void bind(StrandRegistry reg, String id, String desc, EffectCompiler compiler) {
-        reg.registerEffect(PrimitiveMetadata.simple(Category.EFFECT, id, desc, true), compiler);
-    }
 }

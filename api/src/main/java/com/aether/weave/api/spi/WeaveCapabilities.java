@@ -1,6 +1,6 @@
 package com.aether.weave.api.spi;
 
-import com.aether.weave.api.model.CuePriority;
+import com.aether.text.CuePriority;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.Particle;

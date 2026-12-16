@@ -1,5 +1,9 @@
 package com.aether.weave.engine.compile;
 
+import com.aether.math.bound.BoundNumber;
+import com.aether.protection.combat.DamagePipeline.CompiledDamageType;
+import com.aether.runtime.slot.IndexTable;
+import com.aether.runtime.tag.HierarchicalTag;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.model.BehaviorSpec;
 import com.aether.weave.api.model.BudgetMode;
@@ -17,9 +21,8 @@ import com.aether.weave.api.model.SkillDefinition;
 import com.aether.weave.api.model.WeaveSpecs.CueSpec;
 import com.aether.weave.api.model.WeaveSpecs.EffectNode;
 import com.aether.weave.api.model.WeaveSpecs.TargeterSpec;
-import com.aether.weave.api.spi.BoundNumber;
+import com.aether.weave.api.spi.BoundValues.CompiledTag;
 import com.aether.weave.api.spi.StrandRuntime;
-import com.aether.weave.api.tag.WeaveTag;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -39,6 +42,29 @@ import java.util.Set;
 public final class WeaveRegistrySnapshot {
 
     private static final XpSourceDefinition[] EMPTY_XP_SOURCES = new XpSourceDefinition[0];
+
+    /** Trigger flag: trigger key is eligible for slot-bind input routing ({@code drop_key}/{@code swap_hand}/{@code shift_swap_hand}). */
+    public static final int TRIGGER_FLAG_BIND_INPUT = 1;
+    /** Trigger flag: trigger key consumes the first matching active-input behavior exclusively. */
+    public static final int TRIGGER_FLAG_EXCLUSIVE_ACTIVE_INPUT = 2;
+
+    private static final ThreadLocal<ResourceVarScope> RESOURCE_VAR_SCOPE = ThreadLocal.withInitial(ResourceVarScope::new);
+
+    private static final class ResourceVarScope implements StrandRuntime.VarScope {
+        int masterLevel;
+        double @Nullable [] statValues;
+
+        @Override
+        public double builtin(int varSlot) {
+            return (varSlot == StrandRuntime.VarScope.VAR_MASTER_LEVEL || varSlot == StrandRuntime.VarScope.VAR_LEVEL) ? masterLevel : 0.0;
+        }
+
+        @Override
+        public double statAt(int statSlot) {
+            double[] s = statValues;
+            return (s != null && statSlot >= 0 && statSlot < s.length) ? s[statSlot] : 0.0;
+        }
+    }
 
     public record GlobalSettings(
             String locale,
@@ -72,11 +98,6 @@ public final class WeaveRegistrySnapshot {
                 30L,
                 1500L
         );
-    }
-
-    /** Pre-indexed damage type record eliminating map lookups and lowercasing in the combat hot path. */
-    public record CompiledDamageType(int slot, String id, boolean bypassArmor, int resistanceStatSlot) {
-        public static final CompiledDamageType PHYSICAL_FALLBACK = new CompiledDamageType(0, "physical", false, -1);
     }
 
     /** Data-driven gameplay/runtime constants loaded from {@code config.yml -> runtime:}. */
@@ -205,8 +226,8 @@ public final class WeaveRegistrySnapshot {
     private final Map<WeaveKey, LootPoolDefinition> lootPools;
     private final Map<String, ResourceDefinition> resources;
     private final ResourceDefinition[] resourcesBySlot;
-    private final BoundNumber[] resourceMaxFormulas;
-    private final BoundNumber[] resourceRegenFormulas;
+    private final BoundNumber<StrandRuntime.VarScope>[] resourceMaxFormulas;
+    private final BoundNumber<StrandRuntime.VarScope>[] resourceRegenFormulas;
     private final List<XpSourceDefinition> xpSources;
     private final XpSourceDefinition[][] xpSourcesByTrigger;
     private final Map<String, EventMappingSpec> eventMappings;
@@ -217,8 +238,19 @@ public final class WeaveRegistrySnapshot {
     private final int critDamageStatSlot;
     private final int dodgeStatSlot;
     private final int cooldownHasteStatSlot;
-    private final WeaveTag augmentDiscountTag;
-    private final WeaveTag bonusSocketTag;
+    private final int lifestealStatSlot;
+    private final int armorPenStatSlot;
+    private final int critTriggerSlot;
+    private final int skillCastTriggerSlot;
+    private final int skillXpGainTriggerSlot;
+    private final int midairJumpTriggerSlot;
+    private final CompiledTag sunderTag;
+    private final CompiledTag arcaneEchoTag;
+    private final CompiledTag galeCritTag;
+    private final byte[] triggerFlagsBySlot;
+    private final boolean hasCooldownPrivileges;
+    private final HierarchicalTag augmentDiscountTag;
+    private final HierarchicalTag bonusSocketTag;
     private final boolean usesIgnoreSpawner;
     private final boolean usesIgnorePlaced;
     private final boolean hasManagedBlocks;
@@ -286,14 +318,18 @@ public final class WeaveRegistrySnapshot {
         // Pre-bind resource max/regen formulas once per reload
         int resCount = slots.resources().size();
         this.resourcesBySlot = new ResourceDefinition[resCount];
-        this.resourceMaxFormulas = new BoundNumber[resCount];
-        this.resourceRegenFormulas = new BoundNumber[resCount];
+        @SuppressWarnings("unchecked")
+        BoundNumber<StrandRuntime.VarScope>[] maxFormulas = (BoundNumber<StrandRuntime.VarScope>[]) new BoundNumber[resCount];
+        @SuppressWarnings("unchecked")
+        BoundNumber<StrandRuntime.VarScope>[] regenFormulas = (BoundNumber<StrandRuntime.VarScope>[]) new BoundNumber[resCount];
+        this.resourceMaxFormulas = maxFormulas;
+        this.resourceRegenFormulas = regenFormulas;
         for (ResourceDefinition r : this.resources.values()) {
             int slot = slots.resources().slotOf(r.id());
             if (slot < 0) continue;
             this.resourcesBySlot[slot] = r;
-            this.resourceMaxFormulas[slot] = FormulaBinder.bind(r.maxFormula(), 100.0, false, Map.of(), Map.of(), slots, SlotTables.IndexTable.EMPTY);
-            this.resourceRegenFormulas[slot] = FormulaBinder.bind(r.regenFormula(), 2.0, false, Map.of(), Map.of(), slots, SlotTables.IndexTable.EMPTY);
+            this.resourceMaxFormulas[slot] = FormulaBinder.bind(r.maxFormula(), 100.0, false, Map.of(), Map.of(), slots, IndexTable.EMPTY);
+            this.resourceRegenFormulas[slot] = FormulaBinder.bind(r.regenFormula(), 2.0, false, Map.of(), Map.of(), slots, IndexTable.EMPTY);
         }
 
         // Dense trigger-slot indexing for XP sources (O(1) lookup, eliminating full list scans)
@@ -319,13 +355,13 @@ public final class WeaveRegistrySnapshot {
         for (DamageTypeDefinition dt : this.damageTypes.values()) {
             int idx = dtList.size();
             int resSlot = dt.resistanceStat() != null ? slots.stats().slotOf(dt.resistanceStat()) : -1;
-            dtList.add(new CompiledDamageType(idx, dt.id(), dt.bypassArmor(), resSlot));
+            dtList.add(new CompiledDamageType(idx, dt.id(), dt.bypassArmor(), resSlot, "true".equals(dt.id())));
             dtSlotMap.put(dt.id(), idx);
         }
         Integer defSlot = dtSlotMap.get(defElem);
         if (defSlot == null) {
             defSlot = dtList.size();
-            dtList.add(new CompiledDamageType(defSlot, defElem, false, -1));
+            dtList.add(new CompiledDamageType(defSlot, defElem, false, -1, "true".equals(defElem)));
             dtSlotMap.put(defElem, defSlot);
         }
         this.damageTypesBySlot = dtList.toArray(CompiledDamageType[]::new);
@@ -336,8 +372,35 @@ public final class WeaveRegistrySnapshot {
         this.critDamageStatSlot = slots.stats().slotOf(this.runtimeRules.critDamageStat());
         this.dodgeStatSlot = slots.stats().slotOf(this.runtimeRules.dodgeStat());
         this.cooldownHasteStatSlot = slots.stats().slotOf(this.runtimeRules.cooldownHasteStat());
-        this.augmentDiscountTag = WeaveTag.of(this.runtimeRules.augmentDiscountTag());
-        this.bonusSocketTag = WeaveTag.of(this.runtimeRules.bonusSocketTag());
+        this.lifestealStatSlot = slots.stats().slotOf("lifesteal");
+        this.armorPenStatSlot = slots.stats().slotOf("armor_pen");
+        this.critTriggerSlot = this.activeTriggerKeys.contains("crit") ? slots.triggers().slotOf("crit") : -1;
+        this.skillCastTriggerSlot = this.activeTriggerKeys.contains("skill_cast") ? slots.triggers().slotOf("skill_cast") : -1;
+        this.skillXpGainTriggerSlot = this.activeTriggerKeys.contains("skill_xp_gain") ? slots.triggers().slotOf("skill_xp_gain") : -1;
+        this.midairJumpTriggerSlot = slots.triggers().slotOf("midair_jump");
+        String tagPrefix = this.runtimeRules.entityTagPrefix();
+        this.sunderTag = CompiledTag.compile("state.marked.sunder", slots.tags().slotOf("state.marked.sunder"), tagPrefix);
+        this.arcaneEchoTag = CompiledTag.compile("state.marked.arcane_echo", slots.tags().slotOf("state.marked.arcane_echo"), tagPrefix);
+        this.galeCritTag = CompiledTag.compile("state.gale_crit", slots.tags().slotOf("state.gale_crit"), tagPrefix);
+        this.hasCooldownPrivileges = settings != null && settings.cooldownPrivileges() != null && !settings.cooldownPrivileges().isEmpty();
+
+        byte[] trigFlags = new byte[trigCount];
+        for (int i = 0; i < trigCount; i++) {
+            String key = slots.triggers().keyAt(i);
+            int f = 0;
+            if ("drop_key".equals(key) || "swap_hand".equals(key) || "shift_swap_hand".equals(key)) {
+                f |= TRIGGER_FLAG_BIND_INPUT | TRIGGER_FLAG_EXCLUSIVE_ACTIVE_INPUT;
+            } else if ("right_click".equals(key) || "shift_right_click".equals(key)
+                    || "left_click".equals(key) || "shift_left_click".equals(key)
+                    || "double_sneak".equals(key)) {
+                f |= TRIGGER_FLAG_EXCLUSIVE_ACTIVE_INPUT;
+            }
+            trigFlags[i] = (byte) f;
+        }
+        this.triggerFlagsBySlot = trigFlags;
+
+        this.augmentDiscountTag = HierarchicalTag.of(this.runtimeRules.augmentDiscountTag());
+        this.bonusSocketTag = HierarchicalTag.of(this.runtimeRules.bonusSocketTag());
 
         boolean ignoreSpawner = false;
         boolean ignorePlaced = false;
@@ -410,26 +473,30 @@ public final class WeaveRegistrySnapshot {
 
     public double evalResourceMax(int slot, int masterLevel, double[] statValues) {
         if (slot < 0 || slot >= resourceMaxFormulas.length || resourceMaxFormulas[slot] == null) return 100.0;
-        return Math.max(0.0, resourceMaxFormulas[slot].eval(resourceVarScope(masterLevel, statValues)));
+        BoundNumber<StrandRuntime.VarScope> formula = resourceMaxFormulas[slot];
+        if (formula.isConstant()) return Math.max(0.0, formula.constantValue());
+        ResourceVarScope scope = RESOURCE_VAR_SCOPE.get();
+        scope.masterLevel = masterLevel;
+        scope.statValues = statValues;
+        try {
+            return Math.max(0.0, formula.eval(scope));
+        } finally {
+            scope.statValues = null;
+        }
     }
 
     public double evalResourceRegen(int slot, int masterLevel, double[] statValues) {
         if (slot < 0 || slot >= resourceRegenFormulas.length || resourceRegenFormulas[slot] == null) return 2.0;
-        return Math.max(0.0, resourceRegenFormulas[slot].eval(resourceVarScope(masterLevel, statValues)));
-    }
-
-    private static StrandRuntime.VarScope resourceVarScope(int masterLevel, double[] statValues) {
-        return new StrandRuntime.VarScope() {
-            @Override
-            public double builtin(int varSlot) {
-                return (varSlot == BoundNumber.VAR_MASTER_LEVEL || varSlot == BoundNumber.VAR_LEVEL) ? masterLevel : 0.0;
-            }
-
-            @Override
-            public double statAt(int statSlot) {
-                return (statValues != null && statSlot >= 0 && statSlot < statValues.length) ? statValues[statSlot] : 0.0;
-            }
-        };
+        BoundNumber<StrandRuntime.VarScope> formula = resourceRegenFormulas[slot];
+        if (formula.isConstant()) return Math.max(0.0, formula.constantValue());
+        ResourceVarScope scope = RESOURCE_VAR_SCOPE.get();
+        scope.masterLevel = masterLevel;
+        scope.statValues = statValues;
+        try {
+            return Math.max(0.0, formula.eval(scope));
+        } finally {
+            scope.statValues = null;
+        }
     }
 
     private static boolean mentionsManagedBlock(BehaviorSpec b) {
@@ -526,8 +593,22 @@ public final class WeaveRegistrySnapshot {
     public int critDamageStatSlot() { return critDamageStatSlot; }
     public int dodgeStatSlot() { return dodgeStatSlot; }
     public int cooldownHasteStatSlot() { return cooldownHasteStatSlot; }
-    public WeaveTag augmentDiscountTag() { return augmentDiscountTag; }
-    public WeaveTag bonusSocketTag() { return bonusSocketTag; }
+    public int lifestealStatSlot() { return lifestealStatSlot; }
+    public int armorPenStatSlot() { return armorPenStatSlot; }
+    public int critTriggerSlot() { return critTriggerSlot; }
+    public int skillCastTriggerSlot() { return skillCastTriggerSlot; }
+    public boolean usesSkillCastTrigger() { return skillCastTriggerSlot >= 0; }
+    public int skillXpGainTriggerSlot() { return skillXpGainTriggerSlot; }
+    public int midairJumpTriggerSlot() { return midairJumpTriggerSlot; }
+    public CompiledTag sunderTag() { return sunderTag; }
+    public CompiledTag arcaneEchoTag() { return arcaneEchoTag; }
+    public CompiledTag galeCritTag() { return galeCritTag; }
+    public boolean hasCooldownPrivileges() { return hasCooldownPrivileges; }
+    public int triggerFlags(int triggerSlot) {
+        return (triggerSlot >= 0 && triggerSlot < triggerFlagsBySlot.length) ? (triggerFlagsBySlot[triggerSlot] & 0xFF) : 0;
+    }
+    public HierarchicalTag augmentDiscountTag() { return augmentDiscountTag; }
+    public HierarchicalTag bonusSocketTag() { return bonusSocketTag; }
     public boolean usesIgnoreSpawner() { return usesIgnoreSpawner; }
     public boolean usesIgnorePlaced() { return usesIgnorePlaced; }
     public boolean hasManagedBlocks() { return hasManagedBlocks; }

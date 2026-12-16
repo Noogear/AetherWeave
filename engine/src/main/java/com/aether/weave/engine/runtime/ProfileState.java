@@ -1,5 +1,8 @@
 package com.aether.weave.engine.runtime;
 
+import com.aether.common.cooldown.ChargeCooldownStore;
+import com.aether.runtime.stat.StatAggregator;
+import com.aether.trigger.filter.BatchCounterTracker;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.model.LoomModels.*;
 import com.aether.weave.api.profile.ProfileModels.*;
@@ -47,7 +50,7 @@ public final class ProfileState {
     private final Set<WeaveKey> discoveredAspects = new LinkedHashSet<>();
     private StancePreferences stancePrefs = StancePreferences.DEFAULT;
 
-    private final CostTransaction.ChargeCooldownStore cooldowns = new CostTransaction.ChargeCooldownStore();
+    private final ChargeCooldownStore cooldowns = new ChargeCooldownStore();
     private final BatchCounterTracker batchCounters = new BatchCounterTracker();
     private final StateMachineStore stateStore = new StateMachineStore();
     private final StatAggregator statAggregator = new StatAggregator();
@@ -104,7 +107,7 @@ public final class ProfileState {
     public Map<WeaveKey, TempSkillGrant> tempSkills() { return tempSkills; }
     public Map<String, Double> resources() { return resources; }
 
-    public CostTransaction.ChargeCooldownStore cooldowns() { return cooldowns; }
+    public ChargeCooldownStore cooldowns() { return cooldowns; }
     public BatchCounterTracker batchCounters() { return batchCounters; }
     public StateMachineStore stateStore() { return stateStore; }
     public StatAggregator statAggregator() { return statAggregator; }

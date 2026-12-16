@@ -144,10 +144,10 @@ public final class BoundValues {
         }
     }
 
-    /** Pre-compiled hierarchical tag binding eliminating runtime {@code WeaveTag.of} and prefix concatenation. */
-    public record CompiledTag(com.aether.weave.api.tag.WeaveTag tag, int actorSlot, String scoreboardKey) {
+    /** Pre-compiled hierarchical tag binding eliminating runtime {@code HierarchicalTag.of} and prefix concatenation. */
+    public record CompiledTag(com.aether.runtime.tag.HierarchicalTag tag, int actorSlot, String scoreboardKey) {
         public static CompiledTag compile(String rawTag, int actorSlot, String prefix) {
-            com.aether.weave.api.tag.WeaveTag t = com.aether.weave.api.tag.WeaveTag.of(rawTag);
+            com.aether.runtime.tag.HierarchicalTag t = com.aether.runtime.tag.HierarchicalTag.of(rawTag);
             return new CompiledTag(t, actorSlot, prefix + t.value());
         }
     }

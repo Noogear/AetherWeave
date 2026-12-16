@@ -1,29 +1,35 @@
 package com.aether.weave.engine;
 
+import com.aether.common.cooldown.ChargeCooldownStore;
+import com.aether.common.cooldown.CostTransaction;
 import com.aether.math.MathEngine;
+import com.aether.math.bound.BoundNumber;
+import com.aether.math.bound.UnitParser;
+import com.aether.packet.fx.FxBudget;
+import com.aether.protection.combat.DamagePipeline;
+import com.aether.runtime.slot.IndexTable;
+import com.aether.runtime.tag.EntityTagContainer;
+import com.aether.runtime.tag.HierarchicalTag;
+import com.aether.runtime.tag.TagIndex;
+import com.aether.text.CuePriority;
+import com.aether.trigger.filter.BatchCounterTracker;
+import com.aether.trigger.filter.PressureDecayTracker;
 import com.aether.weave.api.WeaveKey;
-import com.aether.weave.api.model.CuePriority;
 import com.aether.weave.api.model.DomainDefinitions.DamageTypeDefinition;
 import com.aether.weave.api.model.ProgressionMode;
 import com.aether.weave.api.model.SkillDefinition;
-import com.aether.weave.api.model.WeaveSpecs.AntiAbuseSpec;
-import com.aether.weave.api.model.WeaveSpecs.PressureSpec;
 import com.aether.weave.api.profile.ProfileModels.TransactionResult;
-import com.aether.weave.api.spi.BoundNumber;
 import com.aether.weave.api.spi.PrimitiveMetadata;
 import com.aether.weave.api.spi.StrandRuntime;
-import com.aether.weave.api.tag.WeaveTag;
-import com.aether.weave.engine.antiexploit.AntiExploitEngine;
 import com.aether.weave.engine.augment.AugmentCompiler;
-import com.aether.weave.engine.combat.DamagePipeline;
+import com.aether.weave.engine.compile.FormulaBinder;
 import com.aether.weave.engine.compile.SchemaExporter;
-import com.aether.weave.engine.compile.UnitParser;
 import com.aether.weave.engine.compile.WeaveCompiler;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.graph.GraphCompiler;
 import com.aether.weave.engine.registry.DefaultStrandRegistry;
 import com.aether.weave.engine.runtime.*;
-import com.aether.weave.engine.trace.WeaveTraceRecorder;
+import com.aether.weave.engine.trace.WeaveTrace;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -47,10 +53,10 @@ class WeaveEngineTest {
         assertEquals(2400L, UnitParser.parseTicks("2m", 0, false));
         assertEquals(3000L, UnitParser.parseMillis("3s", 0));
 
-        assertEquals("rand(6, 9) + level * 2.5", UnitParser.normalizeFormula("6~9 + level * 2.5", false));
-        assertEquals("min(0.6, 0.15 + level * 0.08)", UnitParser.normalizeFormula("min(60%, 15% + level * 8%)", false));
-        assertEquals("8 + __stat_elemental_power * 0.5", UnitParser.normalizeFormula("8 + stat(elemental-power) * 0.5", false));
-        assertEquals("max(80.0, 200.0 - level * 20.0)", UnitParser.normalizeFormula("max(4s, 10s - level * 1s)", true));
+        assertEquals("rand(6, 9) + level * 2.5", FormulaBinder.normalizeWeaveFormula("6~9 + level * 2.5", false));
+        assertEquals("min(0.6, 0.15 + level * 0.08)", FormulaBinder.normalizeWeaveFormula("min(60%, 15% + level * 8%)", false));
+        assertEquals("8 + __stat_elemental_power * 0.5", FormulaBinder.normalizeWeaveFormula("8 + stat(elemental-power) * 0.5", false));
+        assertEquals("max(80.0, 200.0 - level * 20.0)", FormulaBinder.normalizeWeaveFormula("max(4s, 10s - level * 1s)", true));
     }
 
     @Test
@@ -188,9 +194,9 @@ class WeaveEngineTest {
 
     @Test
     void tagBitmasksCountersStateStatsAndDeferredCostTransaction() {
-        var tagIdx = com.aether.weave.engine.compile.SlotTables.TagIndex.build(List.of(WeaveTag.of("state.marked.frostbite")));
+        var tagIdx = TagIndex.build(List.of(HierarchicalTag.of("state.marked.frostbite")));
         EntityTagContainer tc = new EntityTagContainer(tagIdx);
-        tc.add(WeaveTag.of("state.marked.frostbite"), 1, 5, 100L, 10L, "test");
+        tc.add(HierarchicalTag.of("state.marked.frostbite"), 1, 5, 100L, 10L, "test");
         assertTrue(tc.hasTagSlot(tagIdx.slotOf("state")));
         assertTrue(tc.hasTagSlot(tagIdx.slotOf("state.marked")));
         assertTrue(tc.hasTagSlot(tagIdx.slotOf("state.marked.frostbite")));
@@ -213,7 +219,7 @@ class WeaveEngineTest {
 
         // Deferred cost refund-on-miss restores BOTH mana and cooldown charge!
         Map<String, Double> pool = new LinkedHashMap<>(Map.of("mana", 50.0));
-        var cds = new CostTransaction.ChargeCooldownStore();
+        var cds = new ChargeCooldownStore();
         var tx1 = CostTransaction.reserve(pool, Map.of("mana", 20.0), cds, "fireball", 2, 5000L, 1000L, true);
         assertTrue(tx1.ok());
         assertEquals(30.0, pool.get("mana"), 1e-9);
@@ -431,7 +437,7 @@ class WeaveEngineTest {
                 0.0, 1.5, 0.2, 10.0, 1.0,
                 0.5, 0.0, 6.0, 0.1, 0.25, "skill.arcane.nova", DamagePipeline.EvalMode.CONSUME
         );
-        var res = DamagePipeline.evaluate(req, types, eve);
+        var res = DamagePipeline.evaluate(req, el -> types.containsKey(el) && types.get(el).bypassArmor(), eve);
         assertTrue(res.critical());
         assertEquals("physical", res.primaryElement());
         assertEquals("void", res.secondaryElement());
@@ -447,7 +453,7 @@ class WeaveEngineTest {
                 actor, target, 20.0, 0.0, "true", null, 0.0,
                 0.0, 1.5, 1.0, 0.0, 1.0, 0.8, 0.9, 0.0, 0.0, 0.0, null, DamagePipeline.EvalMode.PREVIEW
         );
-        var trueRes = DamagePipeline.evaluate(trueReq, types, DamagePipeline.EvEStatSource.NONE);
+        var trueRes = DamagePipeline.evaluate(trueReq, el -> types.containsKey(el) && types.get(el).bypassArmor(), DamagePipeline.EvEStatSource.NONE);
         assertEquals(20.0, trueRes.finalDamage(), 1e-6);
 
         // Java 25 ScopedValue re-entrancy, prefix source-tag, and chainDepth
@@ -483,7 +489,7 @@ class WeaveEngineTest {
         assertEquals(FxBudget.LoadTier.CRITICAL, fx.tier());
 
         // PressureDecayTracker: minute cap, pressure threshold, per-target cooldown
-        var tracker = new AntiExploitEngine.PressureDecayTracker();
+        var tracker = new PressureDecayTracker();
         tracker.configure(0.0, 1.0, 0, 1.0); // isolate minute cap & pressure
         UUID pid = UUID.randomUUID();
         UUID mob = UUID.randomUUID();
@@ -491,27 +497,27 @@ class WeaveEngineTest {
         assertFalse(tracker.tryTargetCooldown(pid, "blade:slash#hit", mob, 1000L, 1500L));
         assertTrue(tracker.tryTargetCooldown(pid, "blade:slash#hit", mob, 1000L, 2100L));
 
-        AntiAbuseSpec spec = new AntiAbuseSpec(false, true, false, 0L, 100.0, new PressureSpec(50.0, 60_000L, 0.5));
-        double xp1 = tracker.filterXp(pid, "mining", 60.0, spec, null, null, 10_000L);
+        var rule = new PressureDecayTracker.PressureRule(50.0, 60_000L, 0.5);
+        double xp1 = tracker.filterXp(pid, "mining", 60.0, 100.0, rule, 10_000L);
         assertEquals(60.0, xp1, 1e-6);
-        double xp2 = tracker.filterXp(pid, "mining", 40.0, spec, null, null, 10_500L);
+        double xp2 = tracker.filterXp(pid, "mining", 40.0, 100.0, rule, 10_500L);
         assertEquals(20.0, xp2, 1e-6); // over pressure threshold 50 -> 0.5x
-        double xp3 = tracker.filterXp(pid, "mining", 100.0, spec, null, null, 11_000L);
+        double xp3 = tracker.filterXp(pid, "mining", 100.0, 100.0, rule, 11_000L);
         assertEquals(20.0, xp3, 1e-6); // clamped by remaining 20 of 100/min cap
 
-        // WeaveTraceRecorder zero-alloc inactive & live filtered fan-out
-        WeaveTraceRecorder tracer = new WeaveTraceRecorder(16);
+        // ExecutionTraceRecorder zero-alloc inactive & live filtered fan-out
+        var tracer = WeaveTrace.newRecorder(16);
         assertFalse(tracer.isAnyActive());
         assertFalse(tracer.isTracing(pid));
-        List<WeaveTraceRecorder.TraceEntry> seen = new java.util.ArrayList<>();
+        List<WeaveTrace.Entry> seen = new java.util.ArrayList<>();
         UUID obs = UUID.randomUUID();
         WeaveKey targetSkill = WeaveKey.of("blade", "whirlwind");
         tracer.subscribe(obs, pid, targetSkill, seen::add);
         assertTrue(tracer.isTracing(pid));
-        tracer.record(new WeaveTraceRecorder.TraceEntry(1L, pid, WeaveKey.of("blade", "other"), "a", "attack", null, 0,
-                WeaveTraceRecorder.Outcome.OK, WeaveTraceRecorder.CostStatus.SETTLED, 1, 12, ""));
-        tracer.record(new WeaveTraceRecorder.TraceEntry(2L, pid, targetSkill, "spin", "shift_right_click", "skill.blade", 1,
-                WeaveTraceRecorder.Outcome.OK, WeaveTraceRecorder.CostStatus.SETTLED, 3, 25, "ok"));
+        tracer.record(new WeaveTrace.Entry(1L, pid, WeaveKey.of("blade", "other"), "a", "attack", null, 0,
+                WeaveTrace.Outcome.OK, WeaveTrace.CostStatus.SETTLED, 1, 12, ""));
+        tracer.record(new WeaveTrace.Entry(2L, pid, targetSkill, "spin", "shift_right_click", "skill.blade", 1,
+                WeaveTrace.Outcome.OK, WeaveTrace.CostStatus.SETTLED, 3, 25, "ok"));
         assertEquals(1, seen.size());
         assertTrue(seen.getFirst().formatCompact().contains("blade:whirlwind"));
         assertTrue(tracer.unsubscribe(obs));
@@ -601,7 +607,7 @@ class WeaveEngineTest {
         AutoCloseable effHandle = reg.registerEffect(
                 PrimitiveMetadata.simple(PrimitiveMetadata.Category.EFFECT, "custom_hit", "test", true),
                 (node, cctx) -> {
-                    BoundNumber amt = cctx.number(node.params().get("amount"), 0.0);
+                    BoundNumber<StrandRuntime.VarScope> amt = cctx.number(node.params().get("amount"), 0.0);
                     return (ctx, _) -> {
                         recorded[0] = amt.eval(ctx.vars());
                         return 1;
@@ -746,32 +752,32 @@ class WeaveEngineTest {
         assertTrue(xpOut.anyLevelUp());
 
         // Stale backward tick stamps must never reset FxBudget
-        com.aether.weave.engine.runtime.FxBudget budget = new com.aether.weave.engine.runtime.FxBudget();
+        FxBudget budget = new FxBudget();
         assertEquals(240, budget.allocatePoints(CuePriority.LOW, 240, 100L));
         assertEquals(0, budget.allocatePoints(CuePriority.LOW, 8, 50L));
         assertEquals(8, budget.allocatePoints(CuePriority.LOW, 8, 101L));
 
         // Secondary element resistance and armor-bypass flags propagate accurately
-        var req = new com.aether.weave.engine.combat.DamagePipeline.DamageRequest(
+        var req = new DamagePipeline.DamageRequest(
                 UUID.randomUUID(), UUID.randomUUID(), 100.0, 0.0,
                 "physical", "fire", 0.5,
                 0.0, 1.5, 1.0,
                 0.0, 1.0, 0.0, 0.2, 0.5, 0.0,
-                0.0, 0.0, "test", com.aether.weave.engine.combat.DamagePipeline.EvalMode.CONSUME
+                0.0, 0.0, "test", DamagePipeline.EvalMode.CONSUME
         );
-        var dmgRes = com.aether.weave.engine.combat.DamagePipeline.evaluate(req, snap.damageTypes(), com.aether.weave.engine.combat.DamagePipeline.EvEStatSource.NONE);
+        var dmgRes = DamagePipeline.evaluate(req, el -> snap.damageTypes().containsKey(el) && snap.damageTypes().get(el).bypassArmor(), DamagePipeline.EvEStatSource.NONE);
         assertEquals(65.0, dmgRes.finalDamage(), 1e-6);
         assertFalse(dmgRes.primaryBypassArmor());
         assertFalse(dmgRes.secondaryBypassArmor());
 
-        var trueReq = new com.aether.weave.engine.combat.DamagePipeline.DamageRequest(
+        var trueReq = new DamagePipeline.DamageRequest(
                 UUID.randomUUID(), UUID.randomUUID(), 100.0, 0.0,
                 "physical", "true_dmg", 0.5,
                 0.0, 1.5, 1.0,
                 0.0, 1.0, 0.0, 0.0, 0.9, 0.0,
-                0.0, 0.0, "test", com.aether.weave.engine.combat.DamagePipeline.EvalMode.CONSUME
+                0.0, 0.0, "test", DamagePipeline.EvalMode.CONSUME
         );
-        var trueRes = com.aether.weave.engine.combat.DamagePipeline.evaluate(trueReq, snap.damageTypes(), com.aether.weave.engine.combat.DamagePipeline.EvEStatSource.NONE);
+        var trueRes = DamagePipeline.evaluate(trueReq, el -> snap.damageTypes().containsKey(el) && snap.damageTypes().get(el).bypassArmor(), DamagePipeline.EvEStatSource.NONE);
         assertFalse(trueRes.primaryBypassArmor());
         assertTrue(trueRes.secondaryBypassArmor());
     }
@@ -797,7 +803,8 @@ class WeaveEngineTest {
                 """);
 
         DefaultStrandRegistry reg = new DefaultStrandRegistry();
-        BoundNumber[] capturedAmount = new BoundNumber[1];
+        @SuppressWarnings("unchecked")
+        BoundNumber<StrandRuntime.VarScope>[] capturedAmount = (BoundNumber<StrandRuntime.VarScope>[]) new BoundNumber[1];
         @SuppressWarnings("unchecked")
         com.aether.weave.api.spi.BoundValues.BoundValue<org.bukkit.Material>[] capturedMat = new com.aether.weave.api.spi.BoundValues.BoundValue[1];
         @SuppressWarnings("unchecked")
@@ -817,15 +824,15 @@ class WeaveEngineTest {
 
         // Affine1, ClampAffine1, Affine2 and scaledBy folding generate zero MathEngine bytecode cache entries
         MathEngine.clearCache();
-        var emptyPrefs = com.aether.weave.engine.compile.SlotTables.IndexTable.EMPTY;
-        BoundNumber affine1 = com.aether.weave.engine.compile.FormulaBinder.bindObject(
+        var emptyPrefs = IndexTable.EMPTY;
+        BoundNumber<StrandRuntime.VarScope> affine1 = com.aether.weave.engine.compile.FormulaBinder.bindObject(
                 "10 + stat(power) * 2", 0.0, false, Map.of(), Map.of(), snap.slots(), emptyPrefs);
-        BoundNumber clamped = com.aether.weave.engine.compile.FormulaBinder.bindObject(
+        BoundNumber<StrandRuntime.VarScope> clamped = com.aether.weave.engine.compile.FormulaBinder.bindObject(
                 "clamp(10 + stat(power) * 2, 0, 50)", 0.0, false, Map.of(), Map.of(), snap.slots(), emptyPrefs);
-        BoundNumber affine2 = com.aether.weave.engine.compile.FormulaBinder.bindObject(
+        BoundNumber<StrandRuntime.VarScope> affine2 = com.aether.weave.engine.compile.FormulaBinder.bindObject(
                 "stat(power) * 2 + stat(crit) * 3 + 5", 0.0, false, Map.of(), Map.of(), snap.slots(), emptyPrefs);
-        BoundNumber scaled = affine1.scaledBy(1.5).scaledBy(2.0);
-        BoundNumber modulo = com.aether.weave.engine.compile.FormulaBinder.bindObject(
+        BoundNumber<StrandRuntime.VarScope> scaled = affine1.scaledBy(1.5).scaledBy(2.0);
+        BoundNumber<StrandRuntime.VarScope> modulo = com.aether.weave.engine.compile.FormulaBinder.bindObject(
                 "10 % 3", 0.0, false, Map.of(), Map.of(), snap.slots(), emptyPrefs);
         assertEquals(0, MathEngine.cacheSize(), "Affine/clamped/constant expressions must not emit hidden classes");
         assertInstanceOf(BoundNumber.Affine1.class, affine1);
@@ -890,7 +897,7 @@ class WeaveEngineTest {
     }
 
     @Test
-    void auraSkillsFormulaVarsAndCountEverySpecializeWithoutHiddenClasses(@TempDir Path dir) throws IOException {
+    void formulaVarsAndCountEverySpecializeWithoutHiddenClasses(@TempDir Path dir) throws IOException {
         write(dir, "disciplines/enchanting.yml", "id: enchanting\nname: Enchanting\n");
         write(dir, "skills/enchanting/xp_siphon.yml", """
                 name: XP Siphon
@@ -907,31 +914,31 @@ class WeaveEngineTest {
         WeaveRegistrySnapshot snap = compiled.snapshot();
 
         MathEngine.clearCache();
-        var emptyPrefs = com.aether.weave.engine.compile.SlotTables.IndexTable.EMPTY;
-        BoundNumber heldDmg = com.aether.weave.engine.compile.FormulaBinder.bindObject(
+        var emptyPrefs = IndexTable.EMPTY;
+        BoundNumber<StrandRuntime.VarScope> heldDmg = com.aether.weave.engine.compile.FormulaBinder.bindObject(
                 "held_enchant_count * (0.4 + level * 0.25)", 0.0, false,
                 Map.of("level", 4.0), Map.of(), snap.slots(), emptyPrefs);
-        BoundNumber fxPower = com.aether.weave.engine.compile.FormulaBinder.bindObject(
+        BoundNumber<StrandRuntime.VarScope> fxPower = com.aether.weave.engine.compile.FormulaBinder.bindObject(
                 "active_effect_count * (1.2 + level * 0.6)", 0.0, false,
                 Map.of("level", 3.0), Map.of(), snap.slots(), emptyPrefs);
-        BoundNumber bowForce = com.aether.weave.engine.compile.FormulaBinder.bindObject(
+        BoundNumber<StrandRuntime.VarScope> bowForce = com.aether.weave.engine.compile.FormulaBinder.bindObject(
                 "bow_force", 0.0, false, Map.of(), Map.of(), snap.slots(), emptyPrefs);
 
         assertEquals(0, MathEngine.cacheSize(), "held_enchant_count, active_effect_count, and bow_force must not generate MathEngine hidden classes");
         assertInstanceOf(BoundNumber.Affine1.class, heldDmg);
         assertInstanceOf(BoundNumber.Affine1.class, fxPower);
         assertInstanceOf(BoundNumber.DirectVar.class, bowForce);
-        assertEquals(BoundNumber.VAR_CHARGE_PCT, BoundNumber.builtinSlot("bow_force"));
-        assertEquals(BoundNumber.VAR_HELD_ENCHANT_COUNT, BoundNumber.builtinSlot("held_enchant_count"));
-        assertEquals(BoundNumber.VAR_ACTIVE_EFFECT_COUNT, BoundNumber.builtinSlot("active_effect_count"));
+        assertEquals(StrandRuntime.VarScope.VAR_CHARGE_PCT, StrandRuntime.VarScope.builtinSlot("bow_force"));
+        assertEquals(StrandRuntime.VarScope.VAR_HELD_ENCHANT_COUNT, StrandRuntime.VarScope.builtinSlot("held_enchant_count"));
+        assertEquals(StrandRuntime.VarScope.VAR_ACTIVE_EFFECT_COUNT, StrandRuntime.VarScope.builtinSlot("active_effect_count"));
 
         StrandRuntime.VarScope scope = new StrandRuntime.VarScope() {
             @Override
             public double builtin(int varSlot) {
                 return switch (varSlot) {
-                    case BoundNumber.VAR_HELD_ENCHANT_COUNT -> 5.0;
-                    case BoundNumber.VAR_ACTIVE_EFFECT_COUNT -> 3.0;
-                    case BoundNumber.VAR_CHARGE_PCT -> 0.75;
+                    case StrandRuntime.VarScope.VAR_HELD_ENCHANT_COUNT -> 5.0;
+                    case StrandRuntime.VarScope.VAR_ACTIVE_EFFECT_COUNT -> 3.0;
+                    case StrandRuntime.VarScope.VAR_CHARGE_PCT -> 0.75;
                     default -> 0.0;
                 };
             }
@@ -1376,7 +1383,7 @@ class WeaveEngineTest {
         assertTrue(com.aether.weave.engine.loom.LoomGridCompiler.compile(snap, st.toView(), recommended, false).withinCapacity());
 
         // NoveltyXpTracker rewards alternating aspects/chunks and cools on repeats
-        var novelty = new com.aether.weave.engine.antiexploit.NoveltyXpTracker();
+        var novelty = new com.aether.trigger.filter.NoveltyXpTracker();
         UUID pid = st.playerId();
         double m1 = novelty.recordAndScale(pid, "conduit", "attack", 1L, 1000L);
         double m2 = novelty.recordAndScale(pid, "kinetic", "kill", 2L, 2000L);

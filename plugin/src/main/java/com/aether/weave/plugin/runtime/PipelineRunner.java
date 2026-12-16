@@ -1,5 +1,9 @@
 package com.aether.weave.plugin.runtime;
 
+import com.aether.common.cooldown.CostTransaction;
+import com.aether.protection.combat.DamagePipeline;
+import com.aether.trigger.debug.ExecutionTraceRecorder;
+import com.aether.trigger.filter.PressureDecayTracker;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.model.BehaviorSpec;
 import com.aether.weave.api.model.WeaveSpecs.AntiAbuseSpec;
@@ -10,8 +14,6 @@ import com.aether.weave.api.spi.StrandRuntime.InvocationContext;
 import com.aether.weave.api.spi.StrandRuntime.TargetSet;
 import com.aether.weave.api.spi.StrandRuntime.TriggerPayload;
 import com.aether.weave.api.spi.StrandRuntime.TriggerSink;
-import com.aether.weave.engine.antiexploit.AntiExploitEngine;
-import com.aether.weave.engine.combat.DamagePipeline;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.runtime.BehaviorPlanCompiler;
 import com.aether.weave.engine.runtime.CompiledBehaviorPlan;
@@ -19,10 +21,9 @@ import com.aether.weave.engine.runtime.CompiledBehaviorPlan.CompiledModifier;
 import com.aether.weave.engine.runtime.CompiledBehaviorPlan.ItemCost;
 import com.aether.weave.engine.runtime.CompiledBehaviorPlan.ResourceCost;
 import com.aether.weave.engine.runtime.CompiledPlayerWeave;
-import com.aether.weave.engine.runtime.CostTransaction;
-import com.aether.weave.engine.trace.WeaveTraceRecorder;
-import com.aether.weave.engine.trace.WeaveTraceRecorder.CostStatus;
-import com.aether.weave.engine.trace.WeaveTraceRecorder.Outcome;
+import com.aether.weave.engine.trace.WeaveTrace;
+import com.aether.weave.engine.trace.WeaveTrace.CostStatus;
+import com.aether.weave.engine.trace.WeaveTrace.Outcome;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.entity.Player;
@@ -46,8 +47,8 @@ public final class PipelineRunner {
     private final StrandRegistry strandRegistry;
     private final WeavePlayerManager players;
     private final HostWeaveServices services;
-    private final AntiExploitEngine.PressureDecayTracker antiExploit;
-    private final WeaveTraceRecorder tracer;
+    private final PressureDecayTracker antiExploit;
+    private final ExecutionTraceRecorder<WeaveKey, WeaveTrace.Entry> tracer;
     private final Supplier<WeaveRegistrySnapshot> snapshotSupplier;
     private final Consumer<UUID> extraPlayerCleanup;
     private final Function<Player, WeavePlayerManager.@Nullable Session> sessionLookup;
@@ -58,8 +59,8 @@ public final class PipelineRunner {
             StrandRegistry strandRegistry,
             WeavePlayerManager players,
             HostWeaveServices services,
-            AntiExploitEngine.PressureDecayTracker antiExploit,
-            WeaveTraceRecorder tracer,
+            PressureDecayTracker antiExploit,
+            ExecutionTraceRecorder<WeaveKey, WeaveTrace.Entry> tracer,
             Supplier<WeaveRegistrySnapshot> snapshotSupplier,
             Consumer<UUID> extraPlayerCleanup
     ) {
@@ -112,7 +113,8 @@ public final class PipelineRunner {
         BehaviorSpec spec = bound.spec();
         boolean trace = tracer.isAnyActive() && tracer.isTracing(payload.actor.getUniqueId());
         if (!trace && plan.fastDirect()) {
-            if (DamagePipeline.currentChainDepth() > spec.maxChainDepth()) return false;
+            if (DamagePipeline.blocksExecution(bound.skill().id().namespace(), bound.skill().id().key(),
+                    spec.allowSelfReentry(), spec.maxChainDepth())) return false;
             RuntimeInvocation inv = RuntimeInvocation.acquire(payload, session, snap, bound, plan.papiSlots(), services, sessionLookup);
             try {
                 if (!BehaviorPlanCompiler.testAll(plan.when(), inv, payload.primaryEntity)) return false;
@@ -123,6 +125,7 @@ public final class PipelineRunner {
                 inv.release();
             }
         }
+        if (DamagePipeline.blocksReentry(bound.skill().id().namespace(), bound.skill().id().key(), spec.allowSelfReentry())) return false;
 
         long startNs = trace ? System.nanoTime() : 0L;
         int depth = DamagePipeline.currentChainDepth();
@@ -132,6 +135,7 @@ public final class PipelineRunner {
         }
 
         RuntimeInvocation inv = RuntimeInvocation.acquire(payload, session, snap, bound, plan.papiSlots(), services, sessionLookup);
+        CostTransaction.SlotReservation reservation = null;
         try {
             if (!BehaviorPlanCompiler.testAll(plan.when(), inv, payload.primaryEntity)) {
                 recordTrace(trace, payload, bound, Outcome.DENY_COND, CostStatus.NONE, 0, startNs, "");
@@ -172,41 +176,43 @@ public final class PipelineRunner {
                 inv.setCountAmount(step.triggers());
             }
 
-            CostTransaction tx = null;
             boolean spentResource = false;
             double hpCost = 0.0;
             int foodCost = 0;
             int expCost = 0;
             if (plan.hasCooldown() || plan.hasCost()) {
                 if (nowMs == 0L) nowMs = System.currentTimeMillis();
-                long rechargeMs = computeRechargeMs(snap, session, payload.actor, spec, plan, inv);
-                boolean notifyFail = shouldNotifyCastFail(spec, payload);
-                if (!checkItemCosts(payload.actor, plan.itemCosts())) {
+                long rechargeMs = plan.hasCooldown() ? computeRechargeMs(snap, session, payload.actor, spec, plan, inv) : 0L;
+                boolean notifyFail = shouldNotifyCastFail(plan, payload);
+                if (plan.hasItemCost() && !checkItemCosts(payload.actor, plan.itemCosts())) {
                     if (notifyFail) notifyCastFailure(payload.actor, snap, bound, "hud.fail-items", "items", formatItemCost(plan.itemCosts()));
                     recordTrace(trace, payload, bound, Outcome.NO_ITEMS, CostStatus.NONE, 0, startNs, "");
                     return false;
                 }
-                hpCost = Math.max(0.0, plan.healthCost().eval(inv));
-                foodCost = Math.max(0, (int) Math.round(plan.foodCost().eval(inv)));
-                expCost = Math.max(0, (int) Math.round(plan.expCost().eval(inv)));
-                if (!checkDirectCosts(payload.actor, hpCost, foodCost, expCost)) {
-                    if (notifyFail) notifyCastFailure(payload.actor, snap, bound, "hud.fail-cost", "detail", formatDirectCost(hpCost, foodCost, expCost));
-                    recordTrace(trace, payload, bound, Outcome.NO_DIRECT_COST, CostStatus.NONE, 0, startNs, "");
-                    return false;
+                if (plan.hasDirectCost()) {
+                    hpCost = Math.max(0.0, plan.healthCost().eval(inv));
+                    foodCost = Math.max(0, (int) Math.round(plan.foodCost().eval(inv)));
+                    expCost = Math.max(0, (int) Math.round(plan.expCost().eval(inv)));
+                    if (!checkDirectCosts(payload.actor, hpCost, foodCost, expCost)) {
+                        if (notifyFail) notifyCastFailure(payload.actor, snap, bound, "hud.fail-cost", "detail", formatDirectCost(hpCost, foodCost, expCost));
+                        recordTrace(trace, payload, bound, Outcome.NO_DIRECT_COST, CostStatus.NONE, 0, startNs, "");
+                        return false;
+                    }
                 }
                 ResourceCost[] rCosts = plan.resourceCosts();
-                double[] amounts = evaluateResourceCosts(rCosts, inv);
                 spentResource = rCosts.length > 0;
-                var res = CostTransaction.reserveSlots(
-                        session.resourceValues(), rCosts, amounts, session.state().cooldowns(),
+                reservation = CostTransaction.SlotReservation.borrow();
+                if (!reservation.reserve(
+                        session.resourceValues(), rCosts, inv, session.state().cooldowns(),
                         plan.cooldownKey(), plan.charges(), rechargeMs, nowMs, spec.cost().refundOnMiss()
-                );
-                if (!res.ok()) {
-                    if (notifyFail) notifyReserveFailure(payload.actor, snap, bound, res.failure());
-                    recordTrace(trace, payload, bound, Outcome.fromCostFailure(res.failure().reason()), CostStatus.NONE, 0, startNs, res.failure().detail());
+                )) {
+                    if (notifyFail) {
+                        notifyReserveFailure(payload.actor, snap, bound, reservation.failReason(), reservation.failDetail(), reservation.failRemainingMs());
+                    }
+                    recordTrace(trace, payload, bound, Outcome.fromCostFailure(reservation.failReason()), CostStatus.NONE, 0, startNs,
+                            reservation.failDetail() != null ? reservation.failDetail() : "");
                     return false;
                 }
-                tx = res.transaction();
             }
 
             int affected = 0;
@@ -223,7 +229,7 @@ public final class PipelineRunner {
                 affected += plan.fusedBody().applyAsInt(inv);
             }
 
-            boolean willRefund = tx != null && spec.cost().refundOnMiss() && affected <= 0;
+            boolean willRefund = reservation != null && spec.cost().refundOnMiss() && affected <= 0;
             if (!willRefund && !plan.compiledCues().isEmpty()) {
                 Location cueLoc = payload.primaryEntity != null ? payload.primaryEntity.getLocation()
                         : (payload.eventBlock != null ? payload.eventBlock.getLocation().add(0.5, 0.5, 0.5) : payload.actor.getLocation());
@@ -231,33 +237,39 @@ public final class PipelineRunner {
             }
 
             CostStatus costStatus = CostStatus.NONE;
-            if (tx != null) {
-                CostTransaction.Status status = tx.complete(affected, false);
+            if (reservation != null) {
+                CostTransaction.Status status = reservation.complete(affected, false);
                 costStatus = CostStatus.from(status);
                 if (status == CostTransaction.Status.SETTLED) {
                     if (spentResource) session.refreshResourceSnapshot();
-                    if (plan.itemCosts().length > 0) consumeItemCosts(payload.actor, plan.itemCosts());
-                    if (hpCost > 0.0 || foodCost > 0 || expCost > 0) {
+                    if (plan.hasItemCost()) consumeItemCosts(payload.actor, plan.itemCosts());
+                    if (plan.hasDirectCost() && (hpCost > 0.0 || foodCost > 0 || expCost > 0)) {
                         consumeDirectCosts(payload.actor, hpCost, foodCost, expCost);
                     }
                 }
             }
 
-            boolean succeeded = affected > 0 || tx == null || costStatus == CostStatus.SETTLED;
+            boolean succeeded = affected > 0 || reservation == null || costStatus == CostStatus.SETTLED;
             if (succeeded && !willRefund && plan.emitSkillCast()) {
                 publishCast(payload.actor, bound);
-                TriggerSink sink = snap.usesTrigger("skill_cast") ? this.skillCastSink : null;
+                int castSlot = snap.skillCastTriggerSlot();
+                TriggerSink sink = castSlot >= 0 ? this.skillCastSink : null;
                 if (sink != null) {
-                    TriggerPayload castPayload = new TriggerPayload(payload.actor, "skill_cast", payload.origin);
-                    castPayload.primaryEntity = payload.primaryEntity;
-                    DamagePipeline.runWithOrigin(payload.actor.getUniqueId(), bound.skill().id().asString(), "skill.cast",
-                            () -> sink.dispatch(payload.actor, "skill_cast", castPayload));
+                    TriggerPayload castPayload = EventSubscriptionHub.borrowPayload(payload.actor, "skill_cast", payload.origin);
+                    try {
+                        castPayload.primaryEntity = payload.primaryEntity;
+                        DamagePipeline.runWithOrigin(payload.actor.getUniqueId(), bound.skill().id().asString(), "skill.cast",
+                                () -> sink.dispatchSlot(payload.actor, castSlot, castPayload));
+                    } finally {
+                        EventSubscriptionHub.releasePayload(castPayload);
+                    }
                 }
             }
 
             recordTrace(trace, payload, bound, Outcome.OK, costStatus, affected, startNs, "");
             return succeeded;
         } finally {
+            if (reservation != null) reservation.release();
             inv.release();
         }
     }
@@ -281,21 +293,85 @@ public final class PipelineRunner {
         }
     }
 
+    /**
+     * Pooled zero-allocation toggle tick: validates &amp; deducts upkeep resource costs and executes {@code onTick}
+     * inside a single borrowed {@link TriggerPayload} and {@link RuntimeInvocation}. Returns {@code false} if upkeep failed.
+     */
+    boolean executeToggleTick(
+            Player player,
+            CompiledPlayerWeave.BoundBehavior bound,
+            WeavePlayerManager.Session session,
+            WeaveRegistrySnapshot snap
+    ) {
+        CompiledBehaviorPlan plan = bound.plan();
+        if (plan == null) return false;
+        TriggerPayload payload = EventSubscriptionHub.borrowPayload(player, "toggle_tick", null);
+        RuntimeInvocation inv = RuntimeInvocation.acquire(payload, session, snap, bound, plan.papiSlots(), services, sessionLookup);
+        try {
+            ResourceCost[] costs = plan.resourceCosts();
+            if (costs.length > 0) {
+                double[] pool = session.resourceValues();
+                if (costs.length == 1) {
+                    double need = Math.max(0.0, costs[0].amount().eval(inv));
+                    if (need > 0.0) {
+                        int slot = costs[0].slot();
+                        double have = (slot >= 0 && slot < pool.length) ? pool[slot] : 0.0;
+                        if (have + 1e-9 < need) return false;
+                        pool[slot] = Math.max(0.0, have - need);
+                        session.refreshResourceSnapshot();
+                    }
+                } else {
+                    double[] amounts = evaluateResourceCosts(costs, inv);
+                    for (int i = 0; i < costs.length; i++) {
+                        double need = amounts[i];
+                        if (need <= 0.0) continue;
+                        int slot = costs[i].slot();
+                        double have = (slot >= 0 && slot < pool.length) ? pool[slot] : 0.0;
+                        if (have + 1e-9 < need) return false;
+                    }
+                    boolean spent = false;
+                    for (int i = 0; i < costs.length; i++) {
+                        double need = amounts[i];
+                        if (need <= 0.0) continue;
+                        int slot = costs[i].slot();
+                        if (slot < 0 || slot >= pool.length) continue;
+                        pool[slot] = Math.max(0.0, pool[slot] - need);
+                        spent = true;
+                    }
+                    if (spent) session.refreshResourceSnapshot();
+                }
+            }
+            CompiledEffect[] onTick = plan.onTick();
+            if (onTick.length > 0) {
+                TargetSet targets = plan.targeter().resolve(inv, payload.origin);
+                BehaviorPlanCompiler.executeAll(onTick, inv, targets);
+            }
+            return true;
+        } finally {
+            inv.release();
+            EventSubscriptionHub.releasePayload(payload);
+        }
+    }
+
     private int triggerSkillById(Player actor, WeaveKey skillId, InvocationContext parentCtx) {
         var session = players.session(actor.getUniqueId());
         if (session == null || session.compiled() == null) return 0;
         CompiledPlayerWeave.BoundBehavior target = session.compiled().primaryActiveBehavior(skillId);
         if (target == null) return 0;
         if (DamagePipeline.currentChainDepth() > target.spec().maxChainDepth()) return 0;
-        TriggerPayload child = new TriggerPayload(actor, "trigger_skill", parentCtx.origin());
-        child.primaryEntity = parentCtx.primaryEntity();
-        child.eventBlock = parentCtx.eventBlock();
-        child.eventDamage = parentCtx.eventDamage();
-        int[] result = {0};
-        DamagePipeline.runWithOrigin(actor.getUniqueId(), skillId.asString(), parentCtx.sourceTag(), () -> {
-            if (execute(target, session, child)) result[0] = 1;
-        });
-        return result[0];
+        TriggerPayload child = EventSubscriptionHub.borrowPayload(actor, "trigger_skill", parentCtx.origin());
+        try {
+            child.primaryEntity = parentCtx.primaryEntity();
+            child.eventBlock = parentCtx.eventBlock();
+            child.eventDamage = parentCtx.eventDamage();
+            int[] result = {0};
+            DamagePipeline.runWithOrigin(actor.getUniqueId(), parentCtx.skillId() == null ? null : parentCtx.skillId().asString(), parentCtx.sourceTag(), () -> {
+                if (execute(target, session, child)) result[0] = 1;
+            });
+            return result[0];
+        } finally {
+            EventSubscriptionHub.releasePayload(child);
+        }
     }
 
     private static double[] evaluateResourceCosts(ResourceCost[] costs, RuntimeInvocation inv) {
@@ -375,23 +451,25 @@ public final class PipelineRunner {
                     if (rem > 0L) {
                         if (notifyFailure) {
                             notifyReserveFailure(payload.actor, snap, bound,
-                                    new CostTransaction.ReserveFailure(CostTransaction.ReserveFailure.Reason.ON_COOLDOWN, plan.cooldownKey(), rem));
+                                    CostTransaction.ReserveFailure.Reason.ON_COOLDOWN, plan.cooldownKey(), rem);
                         }
                         return false;
                     }
                 }
             }
             if (plan.hasCost()) {
-                if (!checkItemCosts(payload.actor, plan.itemCosts())) {
+                if (plan.hasItemCost() && !checkItemCosts(payload.actor, plan.itemCosts())) {
                     if (notifyFailure) notifyCastFailure(payload.actor, snap, bound, "hud.fail-items", "items", formatItemCost(plan.itemCosts()));
                     return false;
                 }
-                double hpCost = Math.max(0.0, plan.healthCost().eval(inv));
-                int foodCost = Math.max(0, (int) Math.round(plan.foodCost().eval(inv)));
-                int expCost = Math.max(0, (int) Math.round(plan.expCost().eval(inv)));
-                if (!checkDirectCosts(payload.actor, hpCost, foodCost, expCost)) {
-                    if (notifyFailure) notifyCastFailure(payload.actor, snap, bound, "hud.fail-cost", "detail", formatDirectCost(hpCost, foodCost, expCost));
-                    return false;
+                if (plan.hasDirectCost()) {
+                    double hpCost = Math.max(0.0, plan.healthCost().eval(inv));
+                    int foodCost = Math.max(0, (int) Math.round(plan.foodCost().eval(inv)));
+                    int expCost = Math.max(0, (int) Math.round(plan.expCost().eval(inv)));
+                    if (!checkDirectCosts(payload.actor, hpCost, foodCost, expCost)) {
+                        if (notifyFailure) notifyCastFailure(payload.actor, snap, bound, "hud.fail-cost", "detail", formatDirectCost(hpCost, foodCost, expCost));
+                        return false;
+                    }
                 }
                 ResourceCost[] rCosts = plan.resourceCosts();
                 if (rCosts.length > 0) {
@@ -405,7 +483,7 @@ public final class PipelineRunner {
                         if (have + 1e-9 < need) {
                             if (notifyFailure) {
                                 notifyReserveFailure(payload.actor, snap, bound,
-                                        new CostTransaction.ReserveFailure(CostTransaction.ReserveFailure.Reason.INSUFFICIENT_RESOURCE, rCosts[i].resourceId(), 0L));
+                                        CostTransaction.ReserveFailure.Reason.INSUFFICIENT_RESOURCE, rCosts[i].resourceId(), 0L);
                             }
                             return false;
                         }
@@ -418,22 +496,23 @@ public final class PipelineRunner {
         }
     }
 
-    private static boolean shouldNotifyCastFail(BehaviorSpec spec, TriggerPayload payload) {
+    private static boolean shouldNotifyCastFail(CompiledBehaviorPlan plan, TriggerPayload payload) {
         if ("slot_cast".equals(payload.triggerKey)) return true;
-        var t = spec.trigger();
-        return t instanceof com.aether.weave.api.model.TriggerSpec.ActiveInput
-                || t instanceof com.aether.weave.api.model.TriggerSpec.Charge
-                || t instanceof com.aether.weave.api.model.TriggerSpec.Toggle;
+        byte kind = plan.triggerKind();
+        return kind == CompiledBehaviorPlan.TRIGGER_ACTIVE_INPUT
+                || kind == CompiledBehaviorPlan.TRIGGER_CHARGE
+                || kind == CompiledBehaviorPlan.TRIGGER_TOGGLE;
     }
 
-    private void notifyReserveFailure(Player actor, WeaveRegistrySnapshot snap, CompiledPlayerWeave.BoundBehavior bound, CostTransaction.ReserveFailure fail) {
-        if (fail == null) return;
-        if (fail.reason() == CostTransaction.ReserveFailure.Reason.ON_COOLDOWN) {
-            String sec = String.format(java.util.Locale.ROOT, "%.1f", Math.max(0.1, fail.remainingMs() / 1000.0));
+    private void notifyReserveFailure(Player actor, WeaveRegistrySnapshot snap, CompiledPlayerWeave.BoundBehavior bound,
+                                      @Nullable CostTransaction.ReserveFailure.Reason reason, @Nullable String detail, long remainingMs) {
+        if (reason == null) return;
+        if (reason == CostTransaction.ReserveFailure.Reason.ON_COOLDOWN) {
+            String sec = String.format(java.util.Locale.ROOT, "%.1f", Math.max(0.1, remainingMs / 1000.0));
             notifyCastFailure(actor, snap, bound, "hud.fail-cooldown", "seconds", sec);
         } else {
-            var rd = snap.resources().get(fail.detail());
-            String resName = rd != null ? rd.displayName() : fail.detail();
+            var rd = detail != null ? snap.resources().get(detail) : null;
+            String resName = rd != null ? rd.displayName() : (detail != null ? detail : "");
             notifyCastFailure(actor, snap, bound, "hud.fail-resource", "resource", resName);
         }
     }
@@ -466,7 +545,7 @@ public final class PipelineRunner {
     ) {
         double cdTicks = plan.hasCooldown() ? Math.max(0.0, plan.cooldownTicks().eval(inv)) : 0.0;
         if (cdTicks > 0.0) {
-            if (spec.cooldown().respectPrivilege()) {
+            if (spec.cooldown().respectPrivilege() && snap.hasCooldownPrivileges()) {
                 cdTicks *= CostTransaction.privilegeMultiplier(snap.settings().cooldownPrivileges(), actor::hasPermission);
             }
             int hasteSlot = snap.cooldownHasteStatSlot();
@@ -519,7 +598,7 @@ public final class PipelineRunner {
                              Outcome outcome, CostStatus costStatus, int affected, long startNs, String detail) {
         if (!trace) return;
         long us = (System.nanoTime() - startNs) / 1000L;
-        tracer.record(new WeaveTraceRecorder.TraceEntry(
+        tracer.record(new WeaveTrace.Entry(
                 System.currentTimeMillis(), payload.actor.getUniqueId(), bound.skill().id(), bound.spec().id(),
                 payload.triggerKey, bound.spec().sourceTag(), DamagePipeline.currentChainDepth(),
                 outcome, costStatus, affected, us, detail

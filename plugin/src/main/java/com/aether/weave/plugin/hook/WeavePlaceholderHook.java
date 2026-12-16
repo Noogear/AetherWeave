@@ -1,14 +1,14 @@
 package com.aether.weave.plugin.hook;
 
 import com.aether.hook.placeholder.AetherPlaceholders;
+import com.aether.math.bound.UnitParser;
 import com.aether.text.placeholder.registry.CachePolicy;
 import com.aether.text.placeholder.registry.CompiledExpansion;
 import com.aether.text.placeholder.registry.PlaceholderContext;
+import com.aether.trigger.filter.NoveltyXpTracker;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.profile.ProfileModels.DisciplineProgress;
 import com.aether.weave.api.profile.ProfileModels.SkillProgress;
-import com.aether.weave.engine.antiexploit.NoveltyXpTracker;
-import com.aether.weave.engine.compile.UnitParser;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.runtime.LearningTransactionEngine;
 import com.aether.weave.plugin.loom.CastingStanceManager;

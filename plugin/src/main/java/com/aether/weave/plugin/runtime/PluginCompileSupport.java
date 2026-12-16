@@ -1,12 +1,12 @@
 package com.aether.weave.plugin.runtime;
 
 import com.aether.config.paper.MessageBundle;
-import com.aether.item.ItemMatcher;
+import com.aether.item.MaterialGroupResolver;
 import com.aether.text.AetherText;
+import com.aether.text.placeholder.PapiSlotBinder;
 import com.aether.weave.api.model.WeaveSpecs.CueSpec;
 import com.aether.weave.api.spi.BoundValues.CompiledCueBatch;
 import com.aether.weave.api.spi.StrandRuntime.CompileContext;
-import com.aether.weave.engine.compile.PapiBinding;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot.RuntimeRules;
 import com.aether.weave.engine.runtime.BehaviorPlanCompiler;
@@ -15,8 +15,6 @@ import com.aether.weave.plugin.ui.WeaveTextHelper;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
-import org.bukkit.NamespacedKey;
-import org.bukkit.Tag;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
@@ -24,13 +22,11 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.Collections;
 import java.util.EnumMap;
-import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -45,9 +41,9 @@ public final class PluginCompileSupport implements BehaviorPlanCompiler.Support 
     private final @Nullable CuePlayer cuePlayer;
     private final @Nullable HostWeaveServices services;
     private final @Nullable Supplier<MessageBundle> messagesSupplier;
-    private final PapiBinding.TextRenderer textRenderer;
-    private final ConcurrentHashMap<String, Predicate<Material>> blockCache = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, Predicate<ItemStack>> itemCache = new ConcurrentHashMap<>();
+    private final PapiSlotBinder.TextRenderer textRenderer;
+    private final MaterialGroupResolver blockGroupResolver;
+    private final MaterialGroupResolver itemGroupResolver;
     private final Map<String, Map<Material, Material>> blockCycles;
 
     public PluginCompileSupport(RuntimeRules rules) {
@@ -64,7 +60,9 @@ public final class PluginCompileSupport implements BehaviorPlanCompiler.Support 
         this.cuePlayer = cuePlayer;
         this.services = services;
         this.messagesSupplier = messagesSupplier;
-        this.textRenderer = new PapiBinding.TextRenderer() {
+        this.blockGroupResolver = MaterialGroupResolver.forBlocks(this.rules.blockGroups());
+        this.itemGroupResolver = MaterialGroupResolver.forItems(this.rules.itemGroups());
+        this.textRenderer = new PapiSlotBinder.TextRenderer() {
             @Override
             public @Nullable Component renderStatic(String markup) {
                 return AetherText.renderNoItalic(null, MessageBundle.normalizePlaceholders(markup));
@@ -108,16 +106,12 @@ public final class PluginCompileSupport implements BehaviorPlanCompiler.Support 
 
     @Override
     public Predicate<Material> blockMatcher(String spec) {
-        if (spec == null || spec.isBlank()) return _ -> false;
-        String key = spec.trim().toLowerCase(Locale.ROOT);
-        return blockCache.computeIfAbsent(key, this::compileBlockMatcher);
+        return blockGroupResolver.materialMatcher(spec);
     }
 
     @Override
     public Predicate<ItemStack> itemMatcher(String spec) {
-        if (spec == null || spec.isBlank()) return _ -> false;
-        String key = spec.trim();
-        return itemCache.computeIfAbsent(key, this::compileItemMatcher);
+        return itemGroupResolver.itemStackMatcher(spec);
     }
 
     @Override
@@ -153,89 +147,12 @@ public final class PluginCompileSupport implements BehaviorPlanCompiler.Support 
     }
 
     @Override
-    public PapiBinding.TextRenderer textRenderer() {
+    public PapiSlotBinder.TextRenderer textRenderer() {
         return textRenderer;
     }
 
     @Override
     public @Nullable <T> T capability(Class<T> type) {
         return services != null ? services.capabilityOrNull(type) : null;
-    }
-
-    private Predicate<Material> compileBlockMatcher(String raw) {
-        if (raw.startsWith("#")) {
-            String groupId = raw.substring(1).replace('-', '_');
-            List<String> configured = rules.blockGroups().get(groupId);
-            EnumSet<Material> set = EnumSet.noneOf(Material.class);
-            if (configured != null) {
-                populateMaterialSet(set, configured, Tag.REGISTRY_BLOCKS);
-                return set.isEmpty() ? _ -> false : set::contains;
-            }
-            addVanillaTag(set, raw.substring(1), Tag.REGISTRY_BLOCKS);
-            return set.isEmpty() ? _ -> false : set::contains;
-        }
-        Material exact = Material.matchMaterial(raw);
-        if (exact != null) return m -> m == exact;
-        return _ -> false;
-    }
-
-    private Predicate<ItemStack> compileItemMatcher(String raw) {
-        String low = raw.toLowerCase(Locale.ROOT);
-        if (low.startsWith("#")) {
-            String groupId = low.substring(1).replace('-', '_');
-            List<String> configured = rules.itemGroups().get(groupId);
-            EnumSet<Material> set = EnumSet.noneOf(Material.class);
-            if (configured != null) {
-                populateMaterialSet(set, configured, Tag.REGISTRY_ITEMS);
-                return set.isEmpty() ? _ -> false : s -> s != null && !s.getType().isAir() && set.contains(s.getType());
-            }
-            addVanillaTag(set, low.substring(1), Tag.REGISTRY_ITEMS);
-            return set.isEmpty() ? _ -> false : s -> s != null && !s.getType().isAir() && set.contains(s.getType());
-        }
-        Material exact = Material.matchMaterial(raw);
-        if (exact != null) {
-            return s -> s != null && s.getType() == exact;
-        }
-        ItemMatcher matcher = ItemMatcher.parse(raw);
-        return matcher.isValid() ? s -> s != null && !s.getType().isAir() && matcher.matches(s) : _ -> false;
-    }
-
-    private static void populateMaterialSet(EnumSet<Material> out, List<String> rules, String tagRegistry) {
-        for (String entry : rules) {
-            String s = entry.trim();
-            if (s.isEmpty()) continue;
-            if (s.startsWith("@")) {
-                addVanillaTag(out, s.substring(1).trim(), tagRegistry);
-            } else if (s.startsWith("suffix:")) {
-                String suffix = s.substring(7).trim().toUpperCase(Locale.ROOT);
-                for (Material m : Material.values()) {
-                    if (!m.isLegacy() && m.name().endsWith(suffix)) out.add(m);
-                }
-            } else if (s.startsWith("prefix:")) {
-                String prefix = s.substring(7).trim().toUpperCase(Locale.ROOT);
-                for (Material m : Material.values()) {
-                    if (!m.isLegacy() && m.name().startsWith(prefix)) out.add(m);
-                }
-            } else if ("air".equalsIgnoreCase(s)) {
-                for (Material m : Material.values()) {
-                    if (!m.isLegacy() && m.isAir()) out.add(m);
-                }
-            } else {
-                Material exact = Material.matchMaterial(s);
-                if (exact != null) out.add(exact);
-            }
-        }
-    }
-
-    private static void addVanillaTag(EnumSet<Material> out, String rawKey, String tagRegistry) {
-        if (Bukkit.getServer() == null) return;
-        NamespacedKey key = rawKey.contains(":")
-                ? NamespacedKey.fromString(rawKey.toLowerCase(Locale.ROOT))
-                : NamespacedKey.minecraft(rawKey.toLowerCase(Locale.ROOT));
-        if (key == null) return;
-        Tag<Material> tag = Bukkit.getTag(tagRegistry, key, Material.class);
-        if (tag != null) {
-            out.addAll(tag.getValues());
-        }
     }
 }

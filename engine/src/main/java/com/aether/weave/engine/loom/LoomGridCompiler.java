@@ -10,7 +10,7 @@ import com.aether.weave.api.model.TriggerSpec;
 import com.aether.weave.api.model.WeaveSpecs.EffectNode;
 import com.aether.weave.api.profile.ProfileModels.DisciplineProgress;
 import com.aether.weave.api.profile.ProfileModels.PlayerWeaveView;
-import com.aether.weave.api.tag.WeaveTag;
+import com.aether.runtime.tag.HierarchicalTag;
 import com.aether.weave.engine.augment.AugmentCompiler;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.runtime.LearningTransactionEngine;
@@ -119,8 +119,8 @@ public final class LoomGridCompiler {
         );
     }
 
-    private static final WeaveTag RESONANCE_TAG = WeaveTag.of("skill.resonance");
-    private static final WeaveTag CENTER_HUB_SYNERGY_TAG = WeaveTag.of("synergy.center_hubs");
+    private static final HierarchicalTag RESONANCE_TAG = HierarchicalTag.of("skill.resonance");
+    private static final HierarchicalTag CENTER_HUB_SYNERGY_TAG = HierarchicalTag.of("synergy.center_hubs");
 
     private LoomGridCompiler() {}
 
@@ -360,7 +360,7 @@ public final class LoomGridCompiler {
         nextEffects.addAll(injected);
         return new BehaviorSpec(
                 base.id(), base.minLevel(), base.maxLevel(), base.priority(),
-                base.maxChainDepth(), base.sourceTag(), base.module(), base.trigger(),
+                base.maxChainDepth(), base.sourceTag(), base.allowSelfReentry(), base.module(), base.trigger(),
                 base.when(), base.antiAbuse(), base.count(), base.cooldown(), base.cost(),
                 base.modifiers(), base.delivery(), base.targeter(), nextEffects, base.cues(),
                 base.onStart(), base.onTick(), base.onStop(), base.onCancel()

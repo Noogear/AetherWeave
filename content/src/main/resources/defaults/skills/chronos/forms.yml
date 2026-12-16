@@ -84,8 +84,6 @@ skills:
     vars:
       defer: "18% + level * 7%"
     on-damaged:
-      when: ["!event.has-tag(weave.chrono_payback)"]
-      source-tag: "weave.chrono_payback"
       modifiers:
         damage: "* (1 - defer)"
       target: self
@@ -93,7 +91,7 @@ skills:
         - delay:
             ticks: 60
             do:
-              - damage: { amount: "event_damage * defer * 0.6", element: true, source-tag: "weave.chrono_payback" }
+              - damage: { amount: "event_damage * defer * 0.6", element: true }
 
   dead_zone:
     name: "<aqua>弹道死域</aqua>"
@@ -135,5 +133,5 @@ skills:
       delivery: { type: zone, radius: rad, duration: 4s, period: 1s, team: enemy, particle: ENCHANT }
       do:
         - potion: "slowness 4 2s"
-        - damage: { amount: dmg, element: magic, source-tag: skill.chronos.stasis }
+        - damage: { amount: dmg, element: magic }
       vfx: [{ ref: chrono_pulse }]

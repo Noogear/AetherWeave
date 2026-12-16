@@ -15,7 +15,7 @@ import com.aether.weave.api.model.LoomModels.RuneRarity;
 import com.aether.weave.api.model.SkillDefinition;
 import com.aether.weave.api.model.WeaveSpecs.MilestoneSpec;
 import com.aether.weave.api.profile.ProfileModels.*;
-import com.aether.weave.api.tag.WeaveTag;
+import com.aether.runtime.tag.HierarchicalTag;
 import com.aether.weave.engine.augment.AugmentCompiler;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import org.jetbrains.annotations.Nullable;
@@ -71,7 +71,7 @@ public final class LearningTransactionEngine {
     }
 
     /** Returns {@code true} if any equipped learned or active temporary skill bears {@code tag}. */
-    public static boolean hasSynergyTag(WeaveRegistrySnapshot snapshot, PlayerWeaveView view, WeaveTag tag) {
+    public static boolean hasSynergyTag(WeaveRegistrySnapshot snapshot, PlayerWeaveView view, HierarchicalTag tag) {
         for (SkillProgress sp : view.skills().values()) {
             if (sp.learnedLevel() > 0 && sp.equipped()) {
                 SkillDefinition def = snapshot.skill(sp.skillId());
@@ -87,7 +87,7 @@ public final class LearningTransactionEngine {
         return false;
     }
 
-    public static boolean hasSynergyTag(WeaveRegistrySnapshot snapshot, ProfileState state, WeaveTag tag) {
+    public static boolean hasSynergyTag(WeaveRegistrySnapshot snapshot, ProfileState state, HierarchicalTag tag) {
         long now = System.currentTimeMillis();
         for (SkillProgress sp : state.skills().values()) {
             if (sp.learnedLevel() > 0 && sp.equipped()) {

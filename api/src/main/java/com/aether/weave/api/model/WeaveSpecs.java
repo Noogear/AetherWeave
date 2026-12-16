@@ -1,5 +1,6 @@
 package com.aether.weave.api.model;
 
+import com.aether.text.CuePriority;
 import com.aether.weave.api.WeaveKey;
 import org.jetbrains.annotations.Nullable;
 

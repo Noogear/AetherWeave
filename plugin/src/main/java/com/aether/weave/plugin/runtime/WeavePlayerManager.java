@@ -2,14 +2,20 @@ package com.aether.weave.plugin.runtime;
 
 import com.aether.config.paper.MessageBundle;
 import com.aether.runtime.scheduler.AetherScheduler;
+import com.aether.runtime.scheduler.OwnerPulseCoordinator;
+import com.aether.runtime.slot.IndexTable;
+import com.aether.runtime.stat.AttributeSyncService;
+import com.aether.runtime.stat.StatAggregator;
+import com.aether.runtime.stat.StatOperation;
+import com.aether.runtime.tag.EntityTagContainer;
 import com.aether.runtime.tx.TransactionGate;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.event.WeaveEvents;
 import com.aether.weave.api.model.DomainDefinitions.AugmentDefinition;
 import com.aether.weave.api.model.DomainDefinitions.DisciplineDefinition;
 import com.aether.weave.api.model.DomainDefinitions.ResourceDefinition;
+import com.aether.weave.api.model.DomainDefinitions.StatDefinition;
 import com.aether.weave.api.model.SkillDefinition;
-import com.aether.weave.api.model.StatOperation;
 import com.aether.weave.api.profile.ProfileModels.*;
 import com.aether.weave.api.spi.PrimitiveMetadata.StrandRegistry;
 import com.aether.weave.api.spi.StrandRuntime.TriggerPayload;
@@ -17,10 +23,8 @@ import com.aether.weave.api.spi.StrandRuntime.TriggerSink;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.runtime.BehaviorPlanCompiler;
 import com.aether.weave.engine.runtime.CompiledPlayerWeave;
-import com.aether.weave.engine.runtime.EntityTagContainer;
 import com.aether.weave.engine.runtime.LearningTransactionEngine;
 import com.aether.weave.engine.runtime.ProfileState;
-import com.aether.weave.engine.runtime.StatAggregator;
 import com.aether.runtime.PlayerSessionFence;
 import com.aether.weave.plugin.storage.WeaveStorage;
 import com.aether.weave.plugin.ui.WeaveProjectionProvider;
@@ -196,7 +200,7 @@ public final class WeavePlayerManager implements Listener, AutoCloseable {
 
     private final WeaveStorage storage;
     private final PlayerSessionFence claimFence = new PlayerSessionFence();
-    private final AttributeSyncService attributeSync = new AttributeSyncService();
+    private final AttributeSyncService attributeSync = new AttributeSyncService("aetherweave");
     private final OwnerPulseCoordinator pulseCoordinator;
     private final TransactionGate txGate = new TransactionGate();
     private final AetherScheduler scheduler;
@@ -430,10 +434,10 @@ public final class WeavePlayerManager implements Listener, AutoCloseable {
         if (cch != null) cch.accept(prevCompiled, compiled);
 
         session.state().statAggregator().setPassiveModifiers(compiled.passiveStatModifiers());
-        double[] nextStats = session.state().statAggregator().compute(snapshot, session.currentTick());
+        double[] nextStats = computeStats(session, snapshot, session.currentTick());
         session.statValues = nextStats;
         session.refreshResourceMax(snapshot);
-        attributeSync.sync(player, attrGen, snapshot, compiled, nextStats);
+        syncAttributes(player, attrGen, snapshot, compiled, nextStats);
         advTracker.syncPlayer(player, showAdvToasts);
         session.advSyncPending = false;
         session.lastAdvSyncTick = session.currentTick();
@@ -465,10 +469,10 @@ public final class WeavePlayerManager implements Listener, AutoCloseable {
         session.tags().purgeExpired(tick);
         session.state().stateStore().purgeExpired(tick);
         if (session.state().statAggregator().purgeExpired(tick)) {
-            double[] nextStats = session.state().statAggregator().compute(snap, tick);
+            double[] nextStats = computeStats(session, snap, tick);
             session.statValues = nextStats;
             session.refreshResourceMax(snap);
-            attributeSync.sync(player, attributeSync.nextGeneration(player.getUniqueId()), snap, session.compiled(), nextStats);
+            syncAttributes(player, attributeSync.nextGeneration(player.getUniqueId()), snap, session.compiled(), nextStats);
         }
         // 3. Resource regeneration using AOT-bound formulas (honoring per-slot regen pause timestamps)
         regenerateResources(session, snap, tick, System.currentTimeMillis(), startNs, budgetNs);
@@ -534,12 +538,39 @@ public final class WeavePlayerManager implements Listener, AutoCloseable {
         session.state().statAggregator().applyTimed(new StatAggregator.StatModifier(
                 sourceId, statSlot, op, amount, 1, 1, StatAggregator.StackingPolicy.REFRESH, tick + durationTicks
         ), tick);
-        double[] nextStats = session.state().statAggregator().compute(snap, tick);
+        double[] nextStats = computeStats(session, snap, tick);
         session.statValues = nextStats;
         session.refreshResourceMax(snap);
         if (player.isOnline()) {
-            attributeSync.sync(player, attributeSync.nextGeneration(player.getUniqueId()), snap, session.compiled(), nextStats);
+            syncAttributes(player, attributeSync.nextGeneration(player.getUniqueId()), snap, session.compiled(), nextStats);
         }
+    }
+
+    private static double[] computeStats(Session session, WeaveRegistrySnapshot snap, long tick) {
+        var slots = snap.slots();
+        return session.state().statAggregator().compute(slots.statBaseValues(), slots.statMinValues(), slots.statMaxValues(), tick);
+    }
+
+    private void syncAttributes(
+            Player player,
+            long generation,
+            WeaveRegistrySnapshot snapshot,
+            @Nullable CompiledPlayerWeave weave,
+            double[] statValues
+    ) {
+        attributeSync.sync(player, generation, out -> {
+            if (weave != null) {
+                for (CompiledPlayerWeave.AttributeDelta delta : weave.passiveAttributes()) {
+                    out.add(delta.modifierKey(), delta.attributeId(), delta.operation(), delta.amount());
+                }
+            }
+            IndexTable statTable = snapshot.slots().stats();
+            for (int i = 0; i < statTable.size() && i < statValues.length; i++) {
+                StatDefinition def = snapshot.stats().get(statTable.keyAt(i));
+                if (def == null || def.vanillaAttribute() == null || def.vanillaAttribute().isBlank()) continue;
+                out.add("stat_" + def.id(), def.vanillaAttribute(), def.attributeOperation(), statValues[i] - def.baseValue());
+            }
+        });
     }
 
     public @Nullable Session session(UUID playerId) {
@@ -821,10 +852,9 @@ public final class WeavePlayerManager implements Listener, AutoCloseable {
 
     void dispatchSkillXpGain(Player player, WeaveRegistrySnapshot snap, double gain) {
         TriggerSink sink = this.skillXpGainSink;
-        if (sink == null || gain <= 0.0 || !snap.usesTrigger("skill_xp_gain")) return;
-        int slot = snap.slots().triggers().slotOf("skill_xp_gain");
-        if (slot < 0) return;
-        if (Bukkit.getServer() == null || Bukkit.isOwnedByCurrentRegion(player)) {
+        int slot = snap.skillXpGainTriggerSlot();
+        if (sink == null || gain <= 0.0 || slot < 0) return;
+        if (Bukkit.getServer() == null || !com.aether.weave.engine.runtime.CoreEffect.IS_FOLIA || Bukkit.isOwnedByCurrentRegion(player)) {
             dispatchSkillXpGainGuarded(player, slot, sink, gain);
         } else {
             scheduler.runForEntity(player, () -> {

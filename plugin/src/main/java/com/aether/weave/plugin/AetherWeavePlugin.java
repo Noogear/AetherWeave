@@ -4,12 +4,13 @@ import com.aether.command.Reply;
 import com.aether.config.paper.MessageBundle;
 import com.aether.kernel.AetherPlugin;
 import com.aether.kernel.ModuleGraph;
+import com.aether.packet.fx.FxBudget;
 import com.aether.runtime.scheduler.AetherScheduler;
+import com.aether.trigger.debug.ExecutionTraceRecorder;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.graph.GraphCompiler.CompiledTree;
-import com.aether.weave.engine.runtime.FxBudget;
-import com.aether.weave.engine.trace.WeaveTraceRecorder;
+import com.aether.weave.engine.trace.WeaveTrace;
 import com.aether.weave.plugin.hook.WeaveAddonLoader;
 import com.aether.weave.plugin.loom.CastingStanceManager;
 import com.aether.weave.plugin.loom.RuneForgeService;
@@ -66,7 +67,7 @@ public final class AetherWeavePlugin extends AetherPlugin {
     public WeaveProjectionProvider advancements() { return rt.advTracker; }
     public WeaveMenuAndDialogHost ui() { return rt.uiHost; }
     public MessageBundle messages() { return rt.messages; }
-    public WeaveTraceRecorder tracer() { return rt.tracer; }
+    public ExecutionTraceRecorder<WeaveKey, WeaveTrace.Entry> tracer() { return rt.tracer; }
     public PipelineRunner pipelineRunner() { return rt.pipelineRunner; }
     public TriggerDispatcher triggerDispatcher() { return rt.triggerDispatcher; }
     public FxBudget fxBudget() { return rt.fxBudget; }

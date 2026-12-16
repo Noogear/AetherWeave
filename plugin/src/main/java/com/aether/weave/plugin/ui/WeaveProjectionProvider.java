@@ -2,6 +2,7 @@ package com.aether.weave.plugin.ui;
 
 import com.aether.config.paper.MessageBundle;
 import com.aether.hook.skin.SkinService;
+import com.aether.item.IconPrototypeCache;
 import com.aether.packet.PacketItemFactory;
 import com.aether.packet.advancement.AdvancementFrame;
 import com.aether.packet.advancement.AdvancementNodeSpec;
@@ -64,7 +65,7 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
     private final PacketAdvancementService packetService;
     private volatile java.util.function.Function<UUID, PlayerWeaveView> profileLookup = _ -> null;
     private final PacketItemFactory itemFactory;
-    private final WeaveIconCache iconCache;
+    private final IconPrototypeCache iconCache;
     private final Cache<SkillSpecKey, AdvancementNodeSpec> skillSpecCache = Caffeine.newBuilder()
             .maximumSize(4_096)
             .expireAfterAccess(Duration.ofMinutes(15))
@@ -86,7 +87,7 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
             Supplier<WeaveRegistrySnapshot> snapshotSupplier,
             Supplier<Map<WeaveKey, CompiledTree>> treesSupplier,
             Supplier<MessageBundle> messagesSupplier,
-            WeaveIconCache iconCache
+            IconPrototypeCache iconCache
     ) {
         this.packetService = PacketAdvancementService.sharedOrLocal(plugin);
         this.itemFactory = new PacketItemFactory(SkinService.sharedOrLocal(plugin));

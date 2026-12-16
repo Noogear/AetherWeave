@@ -353,12 +353,15 @@ public final class LoomModels {
         }
     }
 
-    /** Craftable Loom Forge recipe producing a physical tradable Rune or Conduit item. */
+    public enum RecipeKind { RUNE, CONDUIT, ITEM }
+
+    /** Craftable loom recipe. Item specs retain the provider's exact identifier. */
     public record RuneRecipeSpec(
             WeaveKey id,
             DisplayMeta display,
             WeaveKey resultId,
-            TileKind resultKind,
+            RecipeKind resultKind,
+            @Nullable String itemSpec,
             int resultAmount,
             int expLevelCost,
             int dustCost,
@@ -368,7 +371,7 @@ public final class LoomModels {
             @Nullable String sourcePath
     ) {
         public RuneRecipeSpec {
-            resultKind = resultKind != null ? resultKind : TileKind.RUNE;
+            resultKind = resultKind != null ? resultKind : RecipeKind.RUNE;
             resultAmount = Math.max(1, resultAmount);
             expLevelCost = Math.max(0, expLevelCost);
             dustCost = Math.max(0, dustCost);

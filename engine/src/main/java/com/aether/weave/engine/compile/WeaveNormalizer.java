@@ -4,12 +4,14 @@ import com.aether.config.diagnostic.ConfigDiagnostics;
 import com.aether.config.diagnostic.DiagnosticCategory;
 import com.aether.config.node.ConfigNode;
 import com.aether.config.node.SourceSpan;
+import com.aether.math.bound.UnitParser;
+import com.aether.text.placeholder.PapiSlotBinder;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.model.DomainDefinitions.*;
 import com.aether.weave.api.model.LoomModels.*;
 import com.aether.weave.api.model.SkillDefinition;
 import com.aether.weave.api.model.WeaveSpecs.TargeterSpec;
-import com.aether.weave.api.tag.WeaveTag;
+import com.aether.runtime.tag.HierarchicalTag;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -109,15 +111,15 @@ public final class WeaveNormalizer {
     /** Defers unit normalization when raw formula contains PlaceholderAPI tokens so {@link FormulaBinder} extracts them intact. */
     static @Nullable String normalizeExprPreservingPapi(@Nullable String raw, boolean timeToTicks) {
         if (raw == null) return null;
-        if (PapiBinding.hasFormulaTokens(raw)) return raw.trim();
-        return UnitParser.normalizeFormula(raw, timeToTicks);
+        if (PapiSlotBinder.hasFormulaTokens(raw)) return raw.trim();
+        return FormulaBinder.normalizeWeaveFormula(raw, timeToTicks);
     }
 
-    static Set<WeaveTag> parseTags(@Nullable ConfigNode node, ConfigDiagnostics diag, String path) {
-        Set<WeaveTag> out = new LinkedHashSet<>();
+    static Set<HierarchicalTag> parseTags(@Nullable ConfigNode node, ConfigDiagnostics diag, String path) {
+        Set<HierarchicalTag> out = new LinkedHashSet<>();
         for (String raw : stringList(node)) {
             try {
-                out.add(WeaveTag.of(raw));
+                out.add(HierarchicalTag.of(raw));
             } catch (IllegalArgumentException ex) {
                 diag.error(DiagnosticCategory.VALIDATION, node != null ? node.span() : SourceSpan.UNKNOWN, path, ex.getMessage());
             }

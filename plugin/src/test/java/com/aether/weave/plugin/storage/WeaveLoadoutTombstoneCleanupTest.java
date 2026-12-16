@@ -1,12 +1,12 @@
 package com.aether.weave.plugin.storage;
 
 import com.aether.database.DatabaseConfig;
+import com.aether.item.IconPrototypeCache;
+import com.aether.runtime.stat.AttributeSyncService;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.engine.runtime.LearningTransactionEngine;
 import com.aether.weave.engine.runtime.ProfileState;
-import com.aether.weave.plugin.runtime.AttributeSyncService;
 import com.aether.weave.plugin.runtime.primitives.CombatEffects;
-import com.aether.weave.plugin.ui.WeaveIconCache;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.LoggerFactory;
@@ -105,11 +105,12 @@ class WeaveLoadoutTombstoneCleanupTest {
             assertFalse("ATTR_CACHE".equals(field.getName()) && Modifier.isStatic(field.getModifiers()),
                     "ATTR_CACHE must be instance-scoped, never static");
         }
-        try (AttributeSyncService svc = new AttributeSyncService()) {
+        try (AttributeSyncService svc = new AttributeSyncService("aetherweave")) {
             assertDoesNotThrow(svc::clearAttributeCache);
         }
-        WeaveIconCache cache = new WeaveIconCache();
-        assertDoesNotThrow(cache::clear);
+        try (IconPrototypeCache cache = new IconPrototypeCache()) {
+            assertDoesNotThrow(cache::clear);
+        }
         assertEquals(WeaveKey.of("weave", "test"), WeaveKey.parse("weave:test", "weave"));
     }
 }

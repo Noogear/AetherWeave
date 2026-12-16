@@ -8,14 +8,13 @@ import com.aether.config.bind.UnknownKeyPolicy;
 import com.aether.config.core.ConfigManager;
 import com.aether.config.yaml.YamlFormat;
 import com.aether.database.DatabaseConfig;
-import com.aether.weave.engine.antiexploit.AntiExploitEngine;
-import com.aether.weave.engine.compile.UnitParser;
+import com.aether.math.bound.UnitParser;
+import com.aether.trigger.filter.PressureDecayTracker;
 import com.aether.weave.plugin.loom.CastingStanceManager;
 import com.aether.weave.plugin.loom.LoomBlockListener;
 import com.aether.weave.plugin.loom.RuneItemService;
 import com.aether.weave.plugin.runtime.ChargeStateMachine;
 import com.aether.weave.plugin.ui.HudCompositor;
-import com.aether.weave.plugin.ui.PacketEventsHudBridge;
 import com.aether.weave.plugin.ui.WeaveMenuAndDialogHost;
 import net.kyori.adventure.bossbar.BossBar;
 import org.jetbrains.annotations.Nullable;
@@ -184,7 +183,7 @@ final class WeaveConfigLoader {
                 LoomSettings.EMPTY
         );
 
-        void applyAntiExploit(AntiExploitEngine.PressureDecayTracker tracker) {
+        void applyAntiExploit(PressureDecayTracker tracker) {
             tracker.configure(
                     antiExploit.chunkSoftCapXp(),
                     antiExploit.chunkMinMultiplier(),
@@ -195,7 +194,6 @@ final class WeaveConfigLoader {
 
         void applyHudAndLoom(
                 HudCompositor hudCompositor,
-                @Nullable PacketEventsHudBridge packetHudBridge,
                 @Nullable CastingStanceManager castingStance,
                 @Nullable ChargeStateMachine chargeMachine,
                 @Nullable LoomBlockListener loomBlockListener,
@@ -204,9 +202,7 @@ final class WeaveConfigLoader {
         ) {
             if (hud.present()) {
                 boolean externalManaged = resolveExternalHudManaged(hud.externalActionBarManager(), hudCompositor);
-                if (packetHudBridge != null) {
-                    packetHudBridge.setExternalActionBarManager(externalManaged);
-                }
+                hudCompositor.setExternalHudManaged(externalManaged);
                 hudCompositor.configure(
                         !externalManaged && hud.idleEnabled(),
                         hud.xpBossBarEnabled(),

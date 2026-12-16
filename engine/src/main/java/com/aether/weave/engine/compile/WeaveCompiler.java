@@ -5,6 +5,7 @@ import com.aether.config.diagnostic.DiagnosticCategory;
 import com.aether.config.node.ConfigNode;
 import com.aether.config.node.SourceSpan;
 import com.aether.config.yaml.YamlFormat;
+import com.aether.math.bound.UnitParser;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.model.BehaviorSpec;
 import com.aether.weave.api.model.BudgetMode;
@@ -21,7 +22,7 @@ import com.aether.weave.api.model.LoomModels.RuneRecipeSpec;
 import com.aether.weave.api.model.SkillDefinition;
 import com.aether.weave.api.model.TriggerSpec;
 import com.aether.weave.api.spi.PrimitiveMetadata;
-import com.aether.weave.api.tag.WeaveTag;
+import com.aether.runtime.tag.HierarchicalTag;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -120,7 +121,7 @@ public final class WeaveCompiler {
             activeTriggers.add(xs.triggerEvent());
         }
 
-        Set<WeaveTag> allTags = new LinkedHashSet<>();
+        Set<HierarchicalTag> allTags = new LinkedHashSet<>();
         for (SkillDefinition s : skills.values()) {
             allTags.addAll(s.tags());
             for (BehaviorSpec b : s.behaviors()) {
@@ -600,7 +601,7 @@ public final class WeaveCompiler {
         return root.relativize(file).toString().replace('\\', '/');
     }
 
-    private static void collectConditionTags(List<String> conds, Set<WeaveTag> out) {
+    private static void collectConditionTags(List<String> conds, Set<HierarchicalTag> out) {
         for (String raw : conds) {
             if (raw == null) continue;
             String s = raw.trim();
@@ -610,12 +611,12 @@ public final class WeaveCompiler {
                     || low.startsWith("target.has-tag(") || low.startsWith("target.has_tag(")) && s.endsWith(")")) {
                 int l = s.indexOf('(');
                 String body = s.substring(l + 1, s.length() - 1).trim();
-                if (!body.isBlank()) out.add(WeaveTag.of(body));
+                if (!body.isBlank()) out.add(HierarchicalTag.of(body));
             }
         }
     }
 
-    private static void collectEffectTags(List<com.aether.weave.api.model.WeaveSpecs.EffectNode> nodes, Set<WeaveTag> out) {
+    private static void collectEffectTags(List<com.aether.weave.api.model.WeaveSpecs.EffectNode> nodes, Set<HierarchicalTag> out) {
         for (var n : nodes) {
             if ("tag".equals(n.type())) {
                 Object raw = n.params().get("value");
@@ -624,23 +625,23 @@ public final class WeaveCompiler {
                     if (s.startsWith("+") || s.startsWith("-")) s = s.substring(1).trim();
                     int sp = s.indexOf(' ');
                     String tok = sp > 0 ? s.substring(0, sp) : s;
-                    if (!tok.isBlank()) out.add(WeaveTag.of(tok));
+                    if (!tok.isBlank()) out.add(HierarchicalTag.of(tok));
                 }
             } else if ("spread_tag".equals(n.type())) {
                 Object raw = n.params().getOrDefault("tag", n.params().get("value"));
-                if (raw != null && !raw.toString().isBlank()) out.add(WeaveTag.of(raw.toString().trim()));
+                if (raw != null && !raw.toString().isBlank()) out.add(HierarchicalTag.of(raw.toString().trim()));
             } else if ("absorb_with_resource".equals(n.type())) {
                 Object raw = n.params().get("clear-tag");
-                if (raw != null && !raw.toString().isBlank()) out.add(WeaveTag.of(raw.toString().trim()));
+                if (raw != null && !raw.toString().isBlank()) out.add(HierarchicalTag.of(raw.toString().trim()));
             }
             if (n.params().get("when") instanceof List<?> whenList) {
                 collectConditionTags(whenList.stream().map(Object::toString).toList(), out);
             }
             if (n.targetOverride() != null) {
                 Object ht = n.targetOverride().params().get("has-tag");
-                if (ht != null && !ht.toString().isBlank()) out.add(WeaveTag.of(ht.toString().trim()));
+                if (ht != null && !ht.toString().isBlank()) out.add(HierarchicalTag.of(ht.toString().trim()));
                 Object lt = n.targetOverride().params().get("lacks-tag");
-                if (lt != null && !lt.toString().isBlank()) out.add(WeaveTag.of(lt.toString().trim()));
+                if (lt != null && !lt.toString().isBlank()) out.add(HierarchicalTag.of(lt.toString().trim()));
                 collectEffectTags(n.targetOverride().after(), out);
             }
             collectEffectTags(n.children(), out);

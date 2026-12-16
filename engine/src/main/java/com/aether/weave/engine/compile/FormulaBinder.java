@@ -1,81 +1,111 @@
 package com.aether.weave.engine.compile;
 
-import com.aether.math.MathEngine;
-import com.aether.math.MathFunction;
-import com.aether.math.MathNode;
-import com.aether.math.MathNode.*;
-import com.aether.math.MathParser;
-import com.aether.math.Operator;
-import com.aether.weave.api.spi.BoundNumber;
-import com.aether.weave.api.spi.BoundNumber.DoubleInput;
+import com.aether.math.bound.BoundNumber;
+import com.aether.math.bound.BoundNumber.DoubleInput;
+import com.aether.math.bound.UnitParser;
+import com.aether.runtime.slot.IndexTable;
+import com.aether.text.placeholder.PapiSlotBinder;
+import com.aether.text.placeholder.PapiSlotCollector;
+import com.aether.weave.api.spi.StrandRuntime.VarScope;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Single-pass AOT expression normalizer, PlaceholderAPI extractor, and adaptive {@link BoundNumber}
- * specializer powered by {@code AetherLib:aether-math}'s {@link MathEngine#parseCanonical}.
- *
- * <p>Pure constants collapse to {@link BoundNumber.Const}; preferences fold directly into constants;
- * 1- and 2-variable affine / clamped-affine forms bypass hidden-class generation completely via FMA;
- * genuinely nonlinear forms compile their already-folded canonical AST with hoisted constant slots.
+ * Weave-domain DSL variable &amp; call-sugar adapter over AetherLib's generic
+ * {@link com.aether.math.bound.FormulaBinder}, {@link UnitParser}, and {@link PapiSlotBinder}.
  */
 public final class FormulaBinder {
 
-    private static final Pattern IDENT = Pattern.compile("\\b([a-zA-Z_][a-zA-Z0-9_]*)\\b");
+    private static final Pattern CALL_STAT = Pattern.compile("\\bstat\\(\\s*([a-zA-Z0-9_.-]+)\\s*\\)");
+    private static final Pattern CALL_TARGET_STAT = Pattern.compile("\\btarget[_-]stat\\(\\s*([a-zA-Z0-9_.-]+)\\s*\\)");
+    private static final Pattern CALL_RESOURCE = Pattern.compile("\\bresource\\(\\s*([a-zA-Z0-9_.-]+)\\s*\\)");
+    private static final Pattern CALL_MAX_RESOURCE = Pattern.compile("\\bmax[_-]resource\\(\\s*([a-zA-Z0-9_.-]+)\\s*\\)");
+    private static final Pattern CALL_STATE = Pattern.compile("\\bstate\\(\\s*([a-zA-Z0-9_.-]+)\\s*\\)");
+    private static final Pattern CALL_PREF = Pattern.compile("\\bpref\\(\\s*([a-zA-Z0-9_.-]+)\\s*\\)");
+
+    public static final Set<String> BUILTIN_RUNTIME_VARS = Set.of(
+            "level", "max_level", "level_pct", "mastery_level", "discipline_level",
+            "master_level", "total_level", "prestige", "charge_pct", "event_damage",
+            "distance", "target_count", "bounce_index", "stacks", "count_amount",
+            "state_current", "state_trigger_count", "state_remainder",
+            "hp", "max_hp", "hp_pct", "target_hp", "target_max_hp", "target_hp_pct",
+            "food", "y", "next_level", "points_spent",
+            "fall_distance", "player_speed", "vel_speed", "exp_amount",
+            "held_enchant_count", "active_effect_count", "bow_force"
+    );
 
     private FormulaBinder() {}
 
-    public static BoundNumber bindObject(
+    public static String rewriteWeaveCalls(String input) {
+        if (input.indexOf('(') < 0) return input;
+        String out = UnitParser.rewriteNamedCall(input, CALL_TARGET_STAT, "__tstat_");
+        out = UnitParser.rewriteNamedCall(out, CALL_STAT, "__stat_");
+        out = UnitParser.rewriteNamedCall(out, CALL_MAX_RESOURCE, "__maxres_");
+        out = UnitParser.rewriteNamedCall(out, CALL_RESOURCE, "__res_");
+        out = UnitParser.rewriteNamedCall(out, CALL_STATE, "__state_");
+        return UnitParser.rewriteNamedCall(out, CALL_PREF, "__pref_");
+    }
+
+    public static String normalizeWeaveFormula(@Nullable String raw, boolean convertTimeToTicks) {
+        return UnitParser.normalizeFormula(raw, convertTimeToTicks, FormulaBinder::rewriteWeaveCalls);
+    }
+
+    public static boolean isSyntheticDynamicVar(String varName) {
+        return varName.startsWith("__stat_")
+                || varName.startsWith("__tstat_")
+                || varName.startsWith("__res_")
+                || varName.startsWith("__maxres_")
+                || varName.startsWith("__state_")
+                || varName.startsWith("__pref_");
+    }
+
+    public static BoundNumber<VarScope> bindObject(
             @Nullable Object raw,
             double fallback,
             boolean convertTimeToTicks,
             Map<String, Double> constantVars,
             Map<String, String> dynamicVarExprs,
             SlotTables slots,
-            SlotTables.IndexTable prefSlots,
+            IndexTable prefSlots,
             long preferenceBits,
             @Nullable String statePrefix,
-            @Nullable PapiBinding.SlotCollector papiCollector
+            @Nullable PapiSlotCollector papiCollector
     ) {
         if (raw == null) return BoundNumber.constant(fallback);
         if (raw instanceof Number n) return BoundNumber.constant(n.doubleValue());
-        if (raw instanceof Boolean b) return b ? BoundNumber.ONE : BoundNumber.ZERO;
+        if (raw instanceof Boolean b) return b ? BoundNumber.one() : BoundNumber.zero();
         String text = raw.toString().trim();
         if (text.isEmpty()) return BoundNumber.constant(fallback);
         return bind(text, fallback, convertTimeToTicks, constantVars, dynamicVarExprs, slots, prefSlots, preferenceBits, statePrefix, papiCollector);
     }
 
-    public static BoundNumber bindObject(
+    public static BoundNumber<VarScope> bindObject(
             @Nullable Object raw,
             double fallback,
             boolean convertTimeToTicks,
             Map<String, Double> constantVars,
             Map<String, String> dynamicVarExprs,
             SlotTables slots,
-            SlotTables.IndexTable prefSlots
+            IndexTable prefSlots
     ) {
         return bindObject(raw, fallback, convertTimeToTicks, constantVars, dynamicVarExprs, slots, prefSlots, 0L, null, null);
     }
 
-    public static BoundNumber bindDurationTicks(
+    public static BoundNumber<VarScope> bindDurationTicks(
             @Nullable Object raw,
             long fallbackTicks,
             Map<String, Double> constantVars,
             Map<String, String> dynamicVarExprs,
             SlotTables slots,
-            SlotTables.IndexTable prefSlots,
+            IndexTable prefSlots,
             long preferenceBits,
             @Nullable String statePrefix,
-            @Nullable PapiBinding.SlotCollector papiCollector
+            @Nullable PapiSlotCollector papiCollector
     ) {
         if (raw == null) return BoundNumber.constant(fallbackTicks);
         if (raw instanceof Number n) return BoundNumber.constant(Math.max(0.0, n.doubleValue()));
@@ -90,27 +120,27 @@ public final class FormulaBinder {
         return bind(text, fallbackTicks, true, constantVars, dynamicVarExprs, slots, prefSlots, preferenceBits, statePrefix, papiCollector);
     }
 
-    public static BoundNumber bindDurationTicks(
+    public static BoundNumber<VarScope> bindDurationTicks(
             @Nullable Object raw,
             long fallbackTicks,
             Map<String, Double> constantVars,
             Map<String, String> dynamicVarExprs,
             SlotTables slots,
-            SlotTables.IndexTable prefSlots
+            IndexTable prefSlots
     ) {
         return bindDurationTicks(raw, fallbackTicks, constantVars, dynamicVarExprs, slots, prefSlots, 0L, null, null);
     }
 
-    public static BoundNumber bindDurationMillis(
+    public static BoundNumber<VarScope> bindDurationMillis(
             @Nullable Object raw,
             long fallbackMillis,
             Map<String, Double> constantVars,
             Map<String, String> dynamicVarExprs,
             SlotTables slots,
-            SlotTables.IndexTable prefSlots,
+            IndexTable prefSlots,
             long preferenceBits,
             @Nullable String statePrefix,
-            @Nullable PapiBinding.SlotCollector papiCollector
+            @Nullable PapiSlotCollector papiCollector
     ) {
         if (raw == null) return BoundNumber.constant(fallbackMillis);
         if (raw instanceof Number n) return BoundNumber.constant(Math.max(0.0, n.doubleValue()));
@@ -126,67 +156,76 @@ public final class FormulaBinder {
                 .scaledBy(50.0);
     }
 
-    public static BoundNumber bindDurationMillis(
+    public static BoundNumber<VarScope> bindDurationMillis(
             @Nullable Object raw,
             long fallbackMillis,
             Map<String, Double> constantVars,
             Map<String, String> dynamicVarExprs,
             SlotTables slots,
-            SlotTables.IndexTable prefSlots
+            IndexTable prefSlots
     ) {
         return bindDurationMillis(raw, fallbackMillis, constantVars, dynamicVarExprs, slots, prefSlots, 0L, null, null);
     }
 
-    public static BoundNumber bind(
+    public static BoundNumber<VarScope> bind(
             @Nullable String rawExpr,
             double fallback,
             boolean convertTimeToTicks,
             Map<String, Double> constantVars,
             Map<String, String> dynamicVarExprs,
             SlotTables slots,
-            SlotTables.IndexTable prefSlots
+            IndexTable prefSlots
     ) {
         return bind(rawExpr, fallback, convertTimeToTicks, constantVars, dynamicVarExprs, slots, prefSlots, 0L, null, null);
     }
 
-    public static BoundNumber bind(
+    public static BoundNumber<VarScope> bind(
             @Nullable String rawExpr,
             double fallback,
             boolean convertTimeToTicks,
             Map<String, Double> constantVars,
             Map<String, String> dynamicVarExprs,
             SlotTables slots,
-            SlotTables.IndexTable prefSlots,
+            IndexTable prefSlots,
             long preferenceBits,
             @Nullable String statePrefix,
-            @Nullable PapiBinding.SlotCollector papiCollector
+            @Nullable PapiSlotCollector papiCollector
     ) {
         if (rawExpr == null || rawExpr.isBlank()) {
             return BoundNumber.constant(fallback);
         }
-        try {
-            // Extract %papi% placeholders BEFORE UnitParser so '%' is never treated as percentage scaling
-            String withPapi = PapiBinding.extractFormulaTokens(rawExpr, papiCollector);
-            String normalized = UnitParser.normalizeFormula(withPapi, convertTimeToTicks);
-            if (!dynamicVarExprs.isEmpty()) {
-                normalized = inlineDynamicVars(normalized, dynamicVarExprs, new HashSet<>(), 0);
-                normalized = PapiBinding.extractFormulaTokens(normalized, papiCollector);
-            }
-            Map<String, Double> effectiveConsts = foldPreferences(normalized, constantVars, prefSlots, preferenceBits);
-            MathNode canonical = MathEngine.parseCanonical(normalized, effectiveConsts, true);
-            return specialize(canonical, effectiveConsts, slots, statePrefix);
-        } catch (RuntimeException ex) {
-            return BoundNumber.constant(fallback);
-        }
+        String withPapi = PapiSlotBinder.extractFormulaTokens(rawExpr, papiCollector);
+        Map<String, Double> effectiveConsts = foldPreferences(withPapi, dynamicVarExprs, constantVars, prefSlots, preferenceBits);
+        return com.aether.math.bound.FormulaBinder.bind(
+                withPapi,
+                fallback,
+                convertTimeToTicks,
+                effectiveConsts,
+                dynamicVarExprs,
+                FormulaBinder::rewriteWeaveCalls,
+                papiCollector != null ? s -> PapiSlotBinder.extractFormulaTokens(s, papiCollector) : null,
+                (name, consts) -> resolveInput(name, slots, consts, statePrefix)
+        );
     }
 
     private static Map<String, Double> foldPreferences(
-            String normalized,
+            String expr,
+            Map<String, String> dynamicVarExprs,
             Map<String, Double> baseConsts,
-            SlotTables.IndexTable prefSlots,
+            IndexTable prefSlots,
             long preferenceBits
     ) {
-        if (!normalized.contains("__pref_")) return baseConsts;
+        if (prefSlots.size() == 0) return baseConsts;
+        boolean mayUsePref = expr.contains("pref(") || expr.contains("__pref_");
+        if (!mayUsePref && dynamicVarExprs != null) {
+            for (String v : dynamicVarExprs.values()) {
+                if (v.contains("pref(") || v.contains("__pref_")) {
+                    mayUsePref = true;
+                    break;
+                }
+            }
+        }
+        if (!mayUsePref) return baseConsts;
         Map<String, Double> merged = new HashMap<>(baseConsts);
         for (int i = 0; i < prefSlots.size(); i++) {
             boolean enabled = i < 64 && (preferenceBits & (1L << i)) != 0L;
@@ -195,109 +234,7 @@ public final class FormulaBinder {
         return merged;
     }
 
-    private record Linear1(String varName, double scale, double offset) {}
-    private record Linear2(String varX, double scaleX, String varY, double scaleY, double offset) {}
-
-    private static BoundNumber specialize(
-            MathNode canonical,
-            Map<String, Double> constantVars,
-            SlotTables slots,
-            @Nullable String statePrefix
-    ) {
-        if (canonical instanceof LiteralNode(double v)) {
-            return BoundNumber.constant(v);
-        }
-        Linear1 l1 = matchLinear1(canonical);
-        if (l1 != null) {
-            return BoundNumber.affine(resolveInput(l1.varName(), slots, constantVars, statePrefix), l1.scale(), l1.offset());
-        }
-        if (canonical instanceof FunctionNode(MathFunction fn, List<MathNode> args)) {
-            if (fn == MathFunction.CLAMP && args.size() == 3
-                    && args.get(1) instanceof LiteralNode(double lo)
-                    && args.get(2) instanceof LiteralNode(double hi)) {
-                Linear1 inner = matchLinear1(args.get(0));
-                if (inner != null) {
-                    return BoundNumber.clampAffine(resolveInput(inner.varName(), slots, constantVars, statePrefix),
-                            inner.scale(), inner.offset(), lo, hi);
-                }
-            } else if (fn == MathFunction.MAX && args.size() == 2 && args.get(1) instanceof LiteralNode(double lo)) {
-                Linear1 inner = matchLinear1(args.get(0));
-                if (inner != null) {
-                    return BoundNumber.clampAffine(resolveInput(inner.varName(), slots, constantVars, statePrefix),
-                            inner.scale(), inner.offset(), lo, Double.POSITIVE_INFINITY);
-                }
-            } else if (fn == MathFunction.MIN && args.size() == 2 && args.get(1) instanceof LiteralNode(double hi)) {
-                Linear1 inner = matchLinear1(args.get(0));
-                if (inner != null) {
-                    return BoundNumber.clampAffine(resolveInput(inner.varName(), slots, constantVars, statePrefix),
-                            inner.scale(), inner.offset(), Double.NEGATIVE_INFINITY, hi);
-                }
-            }
-        }
-        Linear2 l2 = matchLinear2(canonical);
-        if (l2 != null) {
-            return BoundNumber.affine2(
-                    resolveInput(l2.varX(), slots, constantVars, statePrefix), l2.scaleX(),
-                    resolveInput(l2.varY(), slots, constantVars, statePrefix), l2.scaleY(),
-                    l2.offset()
-            );
-        }
-        LinkedHashSet<String> dynSet = new LinkedHashSet<>(MathNode.collectVarNames(canonical));
-        String[] dynNames = dynSet.toArray(String[]::new);
-        DoubleInput[] inputs = new DoubleInput[dynNames.length];
-        for (int i = 0; i < dynNames.length; i++) {
-            inputs[i] = resolveInput(dynNames[i], slots, constantVars, statePrefix);
-        }
-        MathEngine.CompiledMathExpression compiled = MathEngine.compileCanonical(canonical, true, dynNames);
-        return BoundNumber.compiled(compiled, inputs);
-    }
-
-    private static @Nullable Linear1 matchScaledVar(MathNode node) {
-        if (node instanceof VariableNode v && !v.hasDefault()) {
-            return new Linear1(v.name(), 1.0, 0.0);
-        }
-        if (node instanceof UnaryNode(VariableNode v, boolean neg) && neg && !v.hasDefault()) {
-            return new Linear1(v.name(), -1.0, 0.0);
-        }
-        if (node instanceof BinaryNode(LiteralNode(double c), VariableNode v, Operator op)
-                && op == Operator.MULTIPLY && !v.hasDefault()) {
-            return new Linear1(v.name(), c, 0.0);
-        }
-        if (node instanceof BinaryNode(VariableNode v, LiteralNode(double c), Operator op)
-                && op == Operator.MULTIPLY && !v.hasDefault()) {
-            return new Linear1(v.name(), c, 0.0);
-        }
-        return null;
-    }
-
-    private static @Nullable Linear1 matchLinear1(MathNode node) {
-        Linear1 direct = matchScaledVar(node);
-        if (direct != null) return direct;
-        if (node instanceof BinaryNode(MathNode l, LiteralNode(double b), Operator op) && op == Operator.ADD) {
-            Linear1 left = matchScaledVar(l);
-            if (left != null) return new Linear1(left.varName(), left.scale(), b);
-        }
-        return null;
-    }
-
-    private static @Nullable Linear2 matchLinear2(MathNode node) {
-        double offset = 0.0;
-        MathNode sumPart = node;
-        if (node instanceof BinaryNode(MathNode l, LiteralNode(double b), Operator op) && op == Operator.ADD) {
-            offset = b;
-            sumPart = l;
-        }
-        if (sumPart instanceof BinaryNode(MathNode l, MathNode r, Operator op) && op == Operator.ADD) {
-            Linear1 lx = matchScaledVar(l);
-            Linear1 ly = matchScaledVar(r);
-            if (lx != null && ly != null && !lx.varName().equals(ly.varName())) {
-                return new Linear2(lx.varName(), lx.scale(), ly.varName(), ly.scale(), offset);
-            }
-        }
-        return null;
-    }
-
-    public static DoubleInput resolveInput(
+    public static DoubleInput<VarScope> resolveInput(
             String name,
             SlotTables slots,
             Map<String, Double> constantVars,
@@ -328,7 +265,7 @@ public final class FormulaBinder {
             String fullKey = statePrefix != null ? statePrefix + local : local;
             return scope -> scope.stateValue(fullKey);
         }
-        int builtin = BoundNumber.builtinSlot(name);
+        int builtin = VarScope.builtinSlot(name);
         if (builtin >= 0) {
             return scope -> scope.builtin(builtin);
         }
@@ -336,40 +273,8 @@ public final class FormulaBinder {
         return _ -> fallback;
     }
 
-    private static String inlineDynamicVars(String expr, Map<String, String> dynamicVars, Set<String> active, int depth) {
-        if (depth >= 8) return expr;
-        Matcher m = IDENT.matcher(expr);
-        if (!m.find()) return expr;
-        StringBuilder sb = null;
-        do {
-            String ident = m.group(1);
-            String target = dynamicVars.get(ident);
-            if (target != null && active.add(ident)) {
-                if (sb == null) sb = new StringBuilder(expr.length() + 32);
-                String expanded = inlineDynamicVars(target, dynamicVars, active, depth + 1);
-                active.remove(ident);
-                m.appendReplacement(sb, Matcher.quoteReplacement("(" + expanded + ")"));
-            } else if (sb != null) {
-                m.appendReplacement(sb, Matcher.quoteReplacement(m.group(0)));
-            }
-        } while (m.find());
-        if (sb == null) return expr;
-        m.appendTail(sb);
-        return sb.toString();
-    }
-
     public static List<String> unresolvedVarNames(String rawOrNormalizedExpr, Map<String, Double> constants) {
-        try {
-            PapiBinding.SlotCollector tmp = new PapiBinding.SlotCollector();
-            String safe = PapiBinding.extractFormulaTokens(rawOrNormalizedExpr, tmp);
-            MathNode parsed = MathParser.parseAndFold(safe, true);
-            List<String> out = new ArrayList<>();
-            for (String v : MathNode.collectVarNames(parsed)) {
-                if (!constants.containsKey(v) && !out.contains(v)) out.add(v);
-            }
-            return out;
-        } catch (RuntimeException ex) {
-            return List.of();
-        }
+        String safe = PapiSlotBinder.extractFormulaTokens(rawOrNormalizedExpr, new PapiSlotCollector());
+        return com.aether.math.bound.FormulaBinder.unresolvedVarNames(safe, constants);
     }
 }

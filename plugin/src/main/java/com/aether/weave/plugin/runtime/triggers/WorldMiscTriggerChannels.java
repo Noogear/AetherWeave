@@ -1,8 +1,8 @@
 package com.aether.weave.plugin.runtime.triggers;
 
+import com.aether.runtime.slot.IndexTable;
 import com.aether.weave.api.spi.StrandRuntime.TriggerPayload;
 import com.aether.weave.api.spi.StrandRuntime.TriggerSink;
-import com.aether.weave.engine.compile.SlotTables;
 import com.aether.weave.plugin.runtime.EventSubscriptionHub;
 import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
@@ -61,7 +61,7 @@ final class WorldMiscTriggerChannels {
         this.plugin = plugin;
     }
 
-    void stageMisc(EventSubscriptionHub hub, Set<String> active, SlotTables.IndexTable trig, TriggerSink sink) {
+    void stageMisc(EventSubscriptionHub hub, Set<String> active, IndexTable trig, TriggerSink sink) {
         boolean aFish = active.contains("fish");
         boolean aFishReel = active.contains("fish_reel_entity");
         if (aFish || aFishReel) {

@@ -1,7 +1,7 @@
 package com.aether.weave.api;
 
+import com.aether.runtime.tag.HierarchicalTag;
 import com.aether.weave.api.model.VarSpec;
-import com.aether.weave.api.tag.WeaveTag;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -13,14 +13,14 @@ class WeaveTagAndKeyTest {
 
     @Test
     void hierarchicalTagPrefixMatching() {
-        WeaveTag frost = WeaveTag.of("State.Marked.Frostbite");
+        HierarchicalTag frost = HierarchicalTag.of("State.Marked.Frostbite");
         assertEquals("state.marked.frostbite", frost.value());
         assertEquals(List.of("state", "state.marked", "state.marked.frostbite"), frost.hierarchy());
-        assertTrue(frost.matches(WeaveTag.of("state")));
-        assertTrue(frost.matches(WeaveTag.of("state.marked")));
-        assertTrue(frost.matches(WeaveTag.of("state.marked.frostbite")));
-        assertFalse(frost.matches(WeaveTag.of("state.mark")));
-        assertFalse(WeaveTag.of("state.marked").matches(frost));
+        assertTrue(frost.matches(HierarchicalTag.of("state")));
+        assertTrue(frost.matches(HierarchicalTag.of("state.marked")));
+        assertTrue(frost.matches(HierarchicalTag.of("state.marked.frostbite")));
+        assertFalse(frost.matches(HierarchicalTag.of("state.mark")));
+        assertFalse(HierarchicalTag.of("state.marked").matches(frost));
     }
 
     @Test

@@ -1,12 +1,12 @@
 package com.aether.weave.plugin.runtime.triggers;
 
-import com.aether.weave.api.spi.BoundValues.CompiledTag;
+import com.aether.protection.combat.DamagePipeline;
+import com.aether.runtime.slot.IndexTable;
+import com.aether.trigger.filter.SpawnerEntityTracker;
 import com.aether.weave.api.spi.StrandRuntime.TriggerPayload;
 import com.aether.weave.api.spi.StrandRuntime.TriggerSink;
-import com.aether.weave.api.tag.WeaveTag;
-import com.aether.weave.engine.combat.DamagePipeline;
-import com.aether.weave.engine.compile.SlotTables;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
+import com.aether.weave.engine.runtime.CoreEffect;
 import com.aether.weave.plugin.runtime.ChargeStateMachine;
 import com.aether.weave.plugin.runtime.EventSubscriptionHub;
 import com.aether.weave.plugin.runtime.HostWeaveServices;
@@ -15,7 +15,6 @@ import com.aether.weave.plugin.sandbox.WorldSandboxService;
 import io.papermc.paper.event.entity.EntityKnockbackEvent;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
-import org.bukkit.NamespacedKey;
 import org.bukkit.Particle;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Entity;
@@ -23,7 +22,6 @@ import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Projectile;
 import org.bukkit.event.EventPriority;
-import org.bukkit.event.entity.CreatureSpawnEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
@@ -31,7 +29,6 @@ import org.bukkit.event.entity.EntityShootBowEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.entity.ProjectileHitEvent;
 import org.bukkit.event.entity.ProjectileLaunchEvent;
-import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
 
 import java.util.Set;
@@ -49,7 +46,6 @@ final class CombatTriggerChannels {
     private final WorldSandboxService worldSandbox;
     private final ChargeStateMachine chargeMachine;
     private final Supplier<WeaveRegistrySnapshot> snapshotSupplier;
-    private final NamespacedKey spawnerKey;
 
     CombatTriggerChannels(
             Plugin plugin,
@@ -57,8 +53,7 @@ final class CombatTriggerChannels {
             WeavePlayerManager players,
             WorldSandboxService worldSandbox,
             ChargeStateMachine chargeMachine,
-            Supplier<WeaveRegistrySnapshot> snapshotSupplier,
-            NamespacedKey spawnerKey
+            Supplier<WeaveRegistrySnapshot> snapshotSupplier
     ) {
         this.plugin = plugin;
         this.services = services;
@@ -66,17 +61,9 @@ final class CombatTriggerChannels {
         this.worldSandbox = worldSandbox;
         this.chargeMachine = chargeMachine;
         this.snapshotSupplier = snapshotSupplier;
-        this.spawnerKey = spawnerKey;
     }
 
-    void stageCombat(EventSubscriptionHub hub, WeaveRegistrySnapshot snap, Set<String> active, SlotTables.IndexTable trig, TriggerSink sink) {
-        if (snap.usesIgnoreSpawner()) {
-            hub.subscribe(CreatureSpawnEvent.class, EventPriority.MONITOR, true, event -> {
-                if (event.getSpawnReason() == CreatureSpawnEvent.SpawnReason.SPAWNER) {
-                    event.getEntity().getPersistentDataContainer().set(spawnerKey, PersistentDataType.BYTE, (byte) 1);
-                }
-            });
-        }
+    void stageCombat(EventSubscriptionHub hub, WeaveRegistrySnapshot snap, Set<String> active, IndexTable trig, TriggerSink sink) {
         if (snap.usesCancelKnockback()) {
             hub.subscribe(EntityKnockbackEvent.class, EventPriority.HIGH, true, event -> {
                 if (event.getEntity() instanceof Player p && services.isKnockbackImmune(p.getUniqueId())) {
@@ -174,11 +161,11 @@ final class CombatTriggerChannels {
                 boolean wantNear = aNearDeath && hub.hasDemand(sNear);
                 if (!wantKill && !wantNear) return;
                 LivingEntity victim = event.getEntity();
-                boolean fromSpawner = checkSpawner && isSpawnerMob(victim);
+                boolean fromSpawner = checkSpawner && SpawnerEntityTracker.isSpawnerMob(victim);
                 Location deathLoc = victim.getLocation();
                 Player killer = wantKill ? victim.getKiller() : null;
                 if (killer != null) {
-                    if (Bukkit.isOwnedByCurrentRegion(killer)) {
+                    if (!CoreEffect.IS_FOLIA || Bukkit.isOwnedByCurrentRegion(killer)) {
                         TriggerPayload ctx = EventSubscriptionHub.borrowPayload(killer, "kill", deathLoc);
                         try {
                             ctx.primaryEntity = victim;
@@ -200,7 +187,7 @@ final class CombatTriggerChannels {
                 }
                 if (wantNear) {
                     for (Entity near : victim.getNearbyEntities(nearR, nearY, nearR)) {
-                        if (near instanceof Player p && Bukkit.isOwnedByCurrentRegion(p)) {
+                        if (near instanceof Player p && (!CoreEffect.IS_FOLIA || Bukkit.isOwnedByCurrentRegion(p))) {
                             TriggerPayload ctx = EventSubscriptionHub.borrowPayload(p, "entity_death_near", deathLoc);
                             try {
                                 ctx.primaryEntity = victim;
@@ -266,28 +253,25 @@ final class CombatTriggerChannels {
                     int ccSlot = snap.critChanceStatSlot();
                     int cdSlot = snap.critDamageStatSlot();
                     double cc = (ccSlot >= 0 && ccSlot < stats.length) ? stats[ccSlot] : snap.runtimeRules().defaultCritChance();
-                    int galeSlot = snap.slots().tags().slotOf("state.gale_crit");
+                    int galeSlot = snap.galeCritTag().actorSlot();
                     if (galeSlot >= 0 && aSess.tags().hasTagSlot(galeSlot)) cc += 0.25;
                     if (!isCrit && cc > 0.0 && ThreadLocalRandom.current().nextDouble() < Math.min(1.0, cc)) {
                         double cd = (cdSlot >= 0 && cdSlot < stats.length) ? stats[cdSlot] : snap.runtimeRules().defaultCritDamage();
                         baseDmg *= Math.max(1.0, cd);
                         event.setDamage(baseDmg);
                         isCrit = true;
-                        victim.getWorld().spawnParticle(Particle.CRIT, victim.getLocation().add(0, 1.0, 0), 6, 0.25, 0.25, 0.25, 0.1);
+                        victim.getWorld().spawnParticle(Particle.CRIT, victim.getX(), victim.getY() + 1.0, victim.getZ(), 6, 0.25, 0.25, 0.25, 0.1);
                     }
-                    CompiledTag sunderTag = new CompiledTag(WeaveTag.of("state.marked.sunder"),
-                            snap.slots().tags().slotOf("state.marked.sunder"),
-                            snap.runtimeRules().entityTagPrefix() + "state.marked.sunder");
-                    if (services.hasEntityTag(victim, sunderTag)) {
+                    if (services.hasEntityTag(victim, snap.sunderTag())) {
                         baseDmg *= 1.15;
                         event.setDamage(baseDmg);
                     }
                 }
             }
             if (hub.hasAnyDemand(sAttack, sMelee, sCrit)) {
-                boolean fromSpawner = snap != null && snap.usesIgnoreSpawner() && isSpawnerMob(victim);
+                boolean fromSpawner = snap != null && snap.usesIgnoreSpawner() && SpawnerEntityTracker.isSpawnerMob(victim);
                 final boolean finalCrit = isCrit;
-                if (Bukkit.isOwnedByCurrentRegion(attacker)) {
+                if (!CoreEffect.IS_FOLIA || Bukkit.isOwnedByCurrentRegion(attacker)) {
                     TriggerPayload ctx = EventSubscriptionHub.borrowPayload(attacker, "attack", null);
                     try {
                         ctx.primaryEntity = victim;
@@ -392,7 +376,7 @@ final class CombatTriggerChannels {
         double ry = snap.runtimeRules().allyDamageVerticalRadius();
         for (Entity near : defender.getNearbyEntities(r, ry, r)) {
             if (!(near instanceof Player ally) || ally.getUniqueId().equals(defender.getUniqueId())) continue;
-            if (!Bukkit.isOwnedByCurrentRegion(ally) || !services.isAlly(ally, defender)) continue;
+            if ((CoreEffect.IS_FOLIA && !Bukkit.isOwnedByCurrentRegion(ally)) || !services.isAlly(ally, defender)) continue;
             TriggerPayload aCtx = EventSubscriptionHub.borrowPayload(ally, "ally_damaged", null);
             try {
                 aCtx.allyPlayer = defender;
@@ -422,7 +406,7 @@ final class CombatTriggerChannels {
         return chance > 0.0 && ThreadLocalRandom.current().nextDouble() < chance;
     }
 
-    void stageProjectiles(EventSubscriptionHub hub, Set<String> active, SlotTables.IndexTable trig, TriggerSink sink) {
+    void stageProjectiles(EventSubscriptionHub hub, Set<String> active, IndexTable trig, TriggerSink sink) {
         if (active.contains("shoot_bow")) {
             int slot = trig.slotOf("shoot_bow");
             hub.subscribe(EntityShootBowEvent.class, EventPriority.HIGH, true, event -> {
@@ -442,7 +426,7 @@ final class CombatTriggerChannels {
             hub.subscribe(ProjectileLaunchEvent.class, EventPriority.HIGH, true, event -> {
                 if (!hub.hasDemand(slot) || !(event.getEntity().getShooter() instanceof Player p)) return;
                 Location loc = event.getEntity().getLocation();
-                if (Bukkit.isOwnedByCurrentRegion(p)) {
+                if (!CoreEffect.IS_FOLIA || Bukkit.isOwnedByCurrentRegion(p)) {
                     TriggerPayload ctx = EventSubscriptionHub.borrowPayload(p, "projectile_launch", loc);
                     try {
                         ctx.rawEvent = event;
@@ -464,7 +448,7 @@ final class CombatTriggerChannels {
                 Location loc = event.getEntity().getLocation();
                 LivingEntity hitEnt = event.getHitEntity() instanceof LivingEntity le ? le : null;
                 Block hitBlock = event.getHitBlock();
-                if (Bukkit.isOwnedByCurrentRegion(p)) {
+                if (!CoreEffect.IS_FOLIA || Bukkit.isOwnedByCurrentRegion(p)) {
                     TriggerPayload ctx = EventSubscriptionHub.borrowPayload(p, "projectile_hit", loc);
                     try {
                         ctx.primaryEntity = hitEnt;
@@ -487,9 +471,5 @@ final class CombatTriggerChannels {
                 }
             });
         }
-    }
-
-    private boolean isSpawnerMob(Entity entity) {
-        return entity.getPersistentDataContainer().has(spawnerKey, PersistentDataType.BYTE);
     }
 }

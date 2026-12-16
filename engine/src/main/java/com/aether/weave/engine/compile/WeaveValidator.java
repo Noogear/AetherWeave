@@ -7,6 +7,9 @@ import com.aether.config.node.SourceSpan;
 import com.aether.math.MathNode;
 import com.aether.math.MathParseException;
 import com.aether.math.MathParser;
+import com.aether.math.bound.UnitParser;
+import com.aether.text.placeholder.PapiSlotBinder;
+import com.aether.text.placeholder.PapiSlotCollector;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.model.BehaviorSpec;
 import com.aether.weave.api.model.DomainDefinitions.DisciplineDefinition;
@@ -366,17 +369,17 @@ public final class WeaveValidator {
     private static void validateFormula(String expr, Set<String> localVars, SourceSpan sp, String path, ConfigDiagnostics diag) {
         if (expr == null || expr.isBlank()) return;
         try {
-            String toParse = PapiBinding.hasFormulaTokens(expr)
-                    ? UnitParser.normalizeFormula(PapiBinding.extractFormulaTokens(expr, new PapiBinding.SlotCollector()), true)
+            String toParse = PapiSlotBinder.hasFormulaTokens(expr)
+                    ? FormulaBinder.normalizeWeaveFormula(PapiSlotBinder.extractFormulaTokens(expr, new PapiSlotCollector()), true)
                     : expr;
             MathNode parsed = MathParser.parseAndFold(toParse, true);
             for (String var : MathNode.collectVarNames(parsed)) {
                 if (!localVars.contains(var)
-                        && !UnitParser.BUILTIN_RUNTIME_VARS.contains(var)
-                        && !UnitParser.isSyntheticDynamicVar(var)
+                        && !FormulaBinder.BUILTIN_RUNTIME_VARS.contains(var)
+                        && !FormulaBinder.isSyntheticDynamicVar(var)
                         && !var.startsWith("__papi_")) {
                     Set<String> candidates = new HashSet<>(localVars);
-                    candidates.addAll(UnitParser.BUILTIN_RUNTIME_VARS);
+                    candidates.addAll(FormulaBinder.BUILTIN_RUNTIME_VARS);
                     String hint = SpellingSuggester.suggest(var, candidates);
                     diag.error(DiagnosticCategory.VALIDATION, sp, path,
                             "Unknown variable '" + var + "' in formula '" + expr + "'",

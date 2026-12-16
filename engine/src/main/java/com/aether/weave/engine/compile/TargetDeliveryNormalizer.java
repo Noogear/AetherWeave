@@ -2,6 +2,7 @@ package com.aether.weave.engine.compile;
 
 import com.aether.config.diagnostic.ConfigDiagnostics;
 import com.aether.config.node.ConfigNode;
+import com.aether.math.bound.UnitParser;
 import com.aether.weave.api.model.WeaveSpecs.CueSpec;
 import com.aether.weave.api.model.WeaveSpecs.DeliverySpec;
 import com.aether.weave.api.model.WeaveSpecs.EffectNode;
@@ -79,8 +80,8 @@ final class TargetDeliveryNormalizer {
                 p.put("radius", normalizeExprPreservingPapi(args[0], false));
                 p.put("angle", normalizeExprPreservingPapi(args[1], false));
             } else if ("chain".equals(fn) && args.length >= 2) {
-                p.put("bounces", normalizeExprPreservingPapi(args[0], false));
-                p.put("radius", normalizeExprPreservingPapi(args[1], false));
+                p.put("max-jumps", normalizeExprPreservingPapi(args[0], false));
+                p.put("jump-radius", normalizeExprPreservingPapi(args[1], false));
             } else if ("box".equals(fn) && args.length >= 3) {
                 p.put("width", normalizeExprPreservingPapi(args[0], false));
                 p.put("height", normalizeExprPreservingPapi(args[1], false));
@@ -149,11 +150,14 @@ final class TargetDeliveryNormalizer {
             var single = map.entries().values().iterator().next();
             String type = UnitParser.normalizeVarName(single.key());
             ConfigNode body = single.value();
+            if ("any_of".equals(type) && body instanceof ConfigNode.ListNode choices) {
+                return new EffectNode(id, type, Map.of(), null, parseEffects(choices, diag), List.of(), List.of());
+            }
             if ("if".equals(type) && body instanceof ConfigNode.MapNode im) {
                 Map<String, Object> p = new LinkedHashMap<>();
                 p.put("when", BehaviorNormalizer.parseWhen(im.child("when")));
                 return new EffectNode(id, "if", p, null,
-                        parseEffects(im.child("then"), diag),
+                        parseEffects(im.child("then") != null ? im.child("then") : im.child("do"), diag),
                         parseEffects(im.child("else"), diag),
                         List.of());
             }

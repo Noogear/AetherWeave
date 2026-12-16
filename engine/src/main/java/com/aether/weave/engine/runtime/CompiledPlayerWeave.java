@@ -1,12 +1,16 @@
 package com.aether.weave.engine.runtime;
 
 import com.aether.math.MathEngine;
+import com.aether.math.bound.BoundNumber;
+import com.aether.runtime.slot.IndexTable;
+import com.aether.runtime.stat.StatAggregator;
+import com.aether.runtime.stat.StatOperation;
+import com.aether.text.placeholder.PapiSlotBinder;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.model.BehaviorSpec;
 import com.aether.weave.api.model.DomainDefinitions.AugmentDefinition;
 import com.aether.weave.api.model.DomainDefinitions.DisciplineDefinition;
 import com.aether.weave.api.model.SkillDefinition;
-import com.aether.weave.api.model.StatOperation;
 import com.aether.weave.api.model.TriggerSpec;
 import com.aether.weave.api.model.VarSpec;
 import com.aether.weave.api.model.WeaveSpecs.EffectNode;
@@ -14,13 +18,11 @@ import com.aether.weave.api.model.WeaveSpecs.PreferenceSpec;
 import com.aether.weave.api.profile.ProfileModels.DisciplineProgress;
 import com.aether.weave.api.profile.ProfileModels.PlayerWeaveView;
 import com.aether.weave.api.profile.ProfileModels.SkillProgress;
-import com.aether.weave.api.spi.BoundNumber;
 import com.aether.weave.api.spi.PrimitiveMetadata.StrandRegistry;
-import com.aether.weave.api.tag.WeaveTag;
+import com.aether.weave.api.spi.StrandRuntime.VarScope;
 import com.aether.weave.engine.augment.AugmentCompiler;
 import com.aether.weave.engine.compile.FormulaBinder;
 import com.aether.weave.engine.compile.SlotTables;
-import com.aether.weave.engine.compile.UnitParser;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.loom.LoomGridCompiler;
 import org.bukkit.attribute.AttributeModifier;
@@ -60,7 +62,7 @@ public final class CompiledPlayerWeave {
             int triggerSlot,
             Map<String, Double> constantVars,
             Map<String, String> dynamicVarExprs,
-            BoundNumber cooldownTicks,
+            BoundNumber<VarScope> cooldownTicks,
             int charges,
             long preferenceBits,
             @Nullable CompiledBehaviorPlan plan
@@ -198,7 +200,7 @@ public final class CompiledPlayerWeave {
 
             SkillProgress sp = profile.skills().get(skill.id());
             Map<String, Object> savedPrefs = sp != null ? sp.preferences() : Map.of();
-            SlotTables.IndexTable prefTable = slots.preferencesFor(skill.id());
+            IndexTable prefTable = slots.preferencesFor(skill.id());
             long prefBits = packPreferences(skill, savedPrefs, prefTable);
             prefBitsMap.put(skill.id(), prefBits);
 
@@ -251,21 +253,21 @@ public final class CompiledPlayerWeave {
 
                 int charges = 1;
                 if (b.cooldown().chargesFormula() != null) {
-                    BoundNumber chNum = FormulaBinder.bind(b.cooldown().chargesFormula(), 1.0, false, constVars, dynVars, slots, prefTable);
+                    BoundNumber<VarScope> chNum = FormulaBinder.bind(b.cooldown().chargesFormula(), 1.0, false, constVars, dynVars, slots, prefTable);
                     charges = Math.max(1, (int) Math.floor(chNum.isConstant() ? chNum.constantValue() : 1.0));
                 }
 
                 CompiledBehaviorPlan plan = registry != null
-                        ? BehaviorPlanCompiler.compileBehavior(snapshot, registry, support, skill, b, effLevel, prefBits, resolvedPrefs, constVars, dynVars, null, charges)
+                        ? BehaviorPlanCompiler.compileBehavior(snapshot, registry, support, skill, b, effLevel, prefBits, resolvedPrefs, worldName, constVars, dynVars, null, charges)
                         : null;
                 if (plan != null && plan.alwaysFalse()) {
                     continue;
                 }
-                BoundNumber cooldownTicks = plan != null
+                BoundNumber<VarScope> cooldownTicks = plan != null
                         ? plan.cooldownTicks()
                         : (b.cooldown().durationFormula() != null
                                 ? FormulaBinder.bindDurationTicks(b.cooldown().durationFormula(), 0L, constVars, dynVars, slots, prefTable)
-                                : BoundNumber.ZERO);
+                                : BoundNumber.zero());
 
                 int tSlot = slots.triggers().slotOf(b.trigger().triggerKey());
                 BoundBehavior primary = new BoundBehavior(skill, b, effLevel, tSlot, constVars, dynVars, cooldownTicks, charges, prefBits, plan);
@@ -371,9 +373,9 @@ public final class CompiledPlayerWeave {
         Map<String, String> normalized = varCount == 0 ? Map.of() : new LinkedHashMap<>(varCount * 2);
         for (VarSpec vs : skill.vars().values()) {
             String rawExpr = vs.expressionForLevel(level);
-            String expr = com.aether.weave.engine.compile.PapiBinding.hasFormulaTokens(rawExpr)
+            String expr = PapiSlotBinder.hasFormulaTokens(rawExpr)
                     ? rawExpr.trim()
-                    : UnitParser.normalizeFormula(rawExpr, false);
+                    : FormulaBinder.normalizeWeaveFormula(rawExpr, false);
             normalized.put(vs.name(), expr);
         }
         int passes = Math.max(1, varCount);
@@ -501,11 +503,11 @@ public final class CompiledPlayerWeave {
 
     private static double evalPassiveAmount(Object raw, Map<String, Double> constVars) {
         if (raw instanceof Number n) return n.doubleValue();
-        String norm = UnitParser.normalizeFormula(raw.toString(), false);
+        String norm = FormulaBinder.normalizeWeaveFormula(raw.toString(), false);
         return tryFold(norm, constVars).orElse(0.0);
     }
 
-    private static long packPreferences(SkillDefinition skill, Map<String, Object> saved, SlotTables.IndexTable table) {
+    private static long packPreferences(SkillDefinition skill, Map<String, Object> saved, IndexTable table) {
         long bits = 0L;
         Object en = saved.get("enabled");
         boolean enabled = en == null || toBool(en, true);

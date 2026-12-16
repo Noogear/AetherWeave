@@ -1,5 +1,6 @@
 package com.aether.weave.api.spi;
 
+import com.aether.action.meta.ParamSpec;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.spi.StrandRuntime.CompileContext;
 import com.aether.weave.api.spi.StrandRuntime.CompiledEffect;
@@ -25,43 +26,53 @@ public record PrimitiveMetadata(
         String id,
         Category category,
         String description,
-        Map<String, ParamSchema> params,
-        boolean acceptsScalarShorthand
+        List<ParamSpec> params,
+        @Nullable String shorthandParamKey
 ) {
     public enum Category {
         TRIGGER, CONDITION, COST, MODIFIER, DELIVERY, TARGETER, EFFECT, CUE, MODULE
     }
 
-    public record ParamSchema(
-            String type,
-            String description,
-            boolean required,
-            @Nullable Object defaultValue,
-            List<String> enumValues
-    ) {
-        public ParamSchema {
-            type = type != null ? type : "string";
-            description = description != null ? description : "";
-            enumValues = enumValues != null ? List.copyOf(enumValues) : List.of();
+    public static PrimitiveMetadata of(Category category, String id, String description,
+                                       @Nullable String shorthand, ParamKey<?>... keys) {
+        return new PrimitiveMetadata(id, category, description,
+                java.util.Arrays.stream(keys).map(ParamKey::spec).toList(), shorthand);
+    }
+
+    public static final class Builder<C> {
+        private final Category category;
+        private final String id;
+        private final java.util.function.BiFunction<PrimitiveMetadata, C, AutoCloseable> register;
+        private String description = "";
+        private String shorthand;
+        private ParamKey<?>[] keys = {};
+
+        Builder(Category category, String id, java.util.function.BiFunction<PrimitiveMetadata, C, AutoCloseable> register) {
+            this.category = category;
+            this.id = id;
+            this.register = register;
         }
 
-        public static ParamSchema of(String type, String desc, boolean required) {
-            return new ParamSchema(type, desc, required, null, List.of());
-        }
-
-        public static ParamSchema enumOf(String desc, boolean required, String... values) {
-            return new ParamSchema("string", desc, required, null, List.of(values));
+        public Builder<C> describe(String text) { description = text; return this; }
+        public Builder<C> params(ParamKey<?>... params) { keys = params.clone(); return this; }
+        public Builder<C> shorthand(String key) { shorthand = key; return this; }
+        public AutoCloseable bind(C compiler) {
+            return register.apply(of(category, id, description, shorthand, keys), compiler);
         }
     }
 
     public PrimitiveMetadata {
         id = id.trim().toLowerCase(Locale.ROOT).replace('-', '_');
         description = description != null ? description : "";
-        params = params != null ? Map.copyOf(params) : Map.of();
+        params = List.copyOf(params);
+        if (shorthandParamKey != null && params.stream().noneMatch(p -> p.key().equals(shorthandParamKey))) {
+            throw new IllegalArgumentException("Undeclared shorthand for " + id);
+        }
     }
 
     public static PrimitiveMetadata simple(Category cat, String id, String desc, boolean shorthand) {
-        return new PrimitiveMetadata(id, cat, desc, Map.of(), shorthand);
+        return shorthand ? of(cat, id, desc, "value", ParamKey.string("value", ""))
+                : of(cat, id, desc, null);
     }
 
     /**
@@ -91,6 +102,22 @@ public record PrimitiveMetadata(
      * lazy {@link TriggerAdapter}s, and compile-once Tier 3 {@link MechanicModule} kernels.
      */
     public interface StrandRegistry {
+        default Builder<EffectCompiler> effect(String id) {
+            return new Builder<>(Category.EFFECT, id, this::registerEffect);
+        }
+        default Builder<ConditionCompiler> condition(String id) {
+            return new Builder<>(Category.CONDITION, id, this::registerCondition);
+        }
+        default Builder<DeliveryCompiler> delivery(String id) {
+            return new Builder<>(Category.DELIVERY, id, this::registerDelivery);
+        }
+        default Builder<TargeterCompiler> targeter(String id) {
+            return new Builder<>(Category.TARGETER, id, this::registerTargeter);
+        }
+        default Builder<ModifierHandler> modifier(String id) {
+            return new Builder<>(Category.MODIFIER, id, this::registerModifier);
+        }
+
         AutoCloseable register(PrimitiveMetadata metadata);
         AutoCloseable registerCondition(PrimitiveMetadata metadata, ConditionCompiler compiler);
         AutoCloseable registerEffect(PrimitiveMetadata metadata, EffectCompiler compiler);

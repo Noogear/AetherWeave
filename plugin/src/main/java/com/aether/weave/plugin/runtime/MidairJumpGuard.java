@@ -31,7 +31,7 @@ public final class MidairJumpGuard {
         WeaveRegistrySnapshot snap = snapshotSupplier.get();
         var session = players.session(playerId);
         if (snap == null || session == null || session.compiled() == null) return false;
-        int slot = snap.slots().triggers().slotOf("midair_jump");
+        int slot = snap.midairJumpTriggerSlot();
         return slot >= 0 && session.compiled().hasTriggerSlot(slot);
     }
 
@@ -52,7 +52,7 @@ public final class MidairJumpGuard {
         var session = players.session(pid);
         boolean hasSkill = false;
         if (snap != null && session != null && session.compiled() != null) {
-            int slot = snap.slots().triggers().slotOf("midair_jump");
+            int slot = snap.midairJumpTriggerSlot();
             hasSkill = slot >= 0 && session.compiled().behaviorsForTriggerSlot(slot).length > 0;
         }
         if (!hasSkill) {

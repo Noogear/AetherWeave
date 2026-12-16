@@ -1,6 +1,7 @@
 package com.aether.weave.plugin.sandbox;
 
 import com.aether.protection.combat.CombatProtectionProbe;
+import com.aether.protection.sandbox.ManagedBlockService;
 import com.aether.runtime.scheduler.AetherScheduler;
 import com.aether.protection.sandbox.TempBlockService.ChunkKey;
 import com.google.gson.Gson;

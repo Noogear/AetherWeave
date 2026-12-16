@@ -1,14 +1,13 @@
 package com.aether.weave.plugin.runtime;
 
+import com.aether.common.math.FastNumberParser;
+import com.aether.text.placeholder.CompiledPapiSlot;
 import com.aether.weave.api.WeaveKey;
-import com.aether.weave.api.spi.BoundNumber;
 import com.aether.weave.api.spi.StrandRuntime.InvocationContext;
 import com.aether.weave.api.spi.StrandRuntime.TargetSet;
 import com.aether.weave.api.spi.StrandRuntime.TriggerPayload;
 import com.aether.weave.api.spi.StrandRuntime.VarScope;
 import com.aether.weave.api.spi.StrandRuntime.WeaveServices;
-import com.aether.weave.engine.compile.PapiBinding;
-import com.aether.weave.engine.compile.PapiBinding.CompiledPapiSlot;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.runtime.CompiledPlayerWeave;
 import org.bukkit.Location;
@@ -32,10 +31,20 @@ import java.util.function.Function;
 public final class RuntimeInvocation implements InvocationContext, VarScope {
 
     private static final int BUILTIN_COUNT = 25;
+    private static final int POOL_CAPACITY = 4;
     private static final double[] EMPTY_DOUBLES = new double[0];
     private static final String[] EMPTY_STRINGS = new String[0];
 
-    private static final ThreadLocal<RuntimeInvocation> POOL = ThreadLocal.withInitial(() -> new RuntimeInvocation(true));
+    private static final class FramePool {
+        final RuntimeInvocation[] stack = new RuntimeInvocation[POOL_CAPACITY];
+        int depth;
+
+        FramePool() {
+            for (int i = 0; i < POOL_CAPACITY; i++) stack[i] = new RuntimeInvocation(true);
+        }
+    }
+
+    private static final ThreadLocal<FramePool> POOL = ThreadLocal.withInitial(FramePool::new);
 
     private record FrozenFrame(
             double[] builtins,
@@ -48,13 +57,14 @@ public final class RuntimeInvocation implements InvocationContext, VarScope {
 
     private final boolean pooled;
     private final TargetSet scratch = new TargetSet();
-    private boolean inUse;
+    private final Location scratchLocA = new Location(null, 0, 0, 0);
+    private final Location scratchLocB = new Location(null, 0, 0, 0);
 
     private TriggerPayload payload;
     private WeavePlayerManager.Session session;
     private WeaveRegistrySnapshot snapshot;
     private @Nullable CompiledPlayerWeave.BoundBehavior bound;
-    private CompiledPapiSlot[] papiSlots = PapiBinding.EMPTY_SLOTS;
+    private CompiledPapiSlot[] papiSlots = CompiledPapiSlot.EMPTY_ARRAY;
     private WeaveServices services;
     private Function<Player, WeavePlayerManager.@Nullable Session> sessionLookup;
     private @Nullable FrozenFrame frozen;
@@ -87,7 +97,7 @@ public final class RuntimeInvocation implements InvocationContext, VarScope {
             Function<Player, WeavePlayerManager.@Nullable Session> sessionLookup
     ) {
         this(false);
-        CompiledPapiSlot[] slots = (bound != null && bound.plan() != null) ? bound.plan().papiSlots() : PapiBinding.EMPTY_SLOTS;
+        CompiledPapiSlot[] slots = (bound != null && bound.plan() != null) ? bound.plan().papiSlots() : CompiledPapiSlot.EMPTY_ARRAY;
         reset(payload, session, snapshot, bound, slots, services, sessionLookup, null);
     }
 
@@ -100,15 +110,12 @@ public final class RuntimeInvocation implements InvocationContext, VarScope {
             WeaveServices services,
             Function<Player, WeavePlayerManager.@Nullable Session> sessionLookup
     ) {
-        RuntimeInvocation frame = POOL.get();
-        if (!frame.inUse) {
-            frame.inUse = true;
-            frame.reset(payload, session, snapshot, bound, papiSlots, services, sessionLookup, null);
-            return frame;
-        }
-        RuntimeInvocation fresh = new RuntimeInvocation(false);
-        fresh.reset(payload, session, snapshot, bound, papiSlots, services, sessionLookup, null);
-        return fresh;
+        FramePool pool = POOL.get();
+        RuntimeInvocation frame = pool.depth < POOL_CAPACITY
+                ? pool.stack[pool.depth++]
+                : new RuntimeInvocation(false);
+        frame.reset(payload, session, snapshot, bound, papiSlots, services, sessionLookup, null);
+        return frame;
     }
 
     public void reset(
@@ -125,7 +132,7 @@ public final class RuntimeInvocation implements InvocationContext, VarScope {
         this.session = session;
         this.snapshot = snapshot;
         this.bound = bound;
-        this.papiSlots = papiSlots != null ? papiSlots : PapiBinding.EMPTY_SLOTS;
+        this.papiSlots = papiSlots != null ? papiSlots : CompiledPapiSlot.EMPTY_ARRAY;
         this.services = services;
         this.sessionLookup = sessionLookup;
         this.frozen = frozen;
@@ -163,15 +170,20 @@ public final class RuntimeInvocation implements InvocationContext, VarScope {
         this.papiDoubleMask = 0L;
         this.papiStringMask = 0L;
         this.scratch.clear();
+        this.scratchLocA.setWorld(null);
+        this.scratchLocB.setWorld(null);
         this.payload = null;
         this.session = null;
         this.snapshot = null;
         this.bound = null;
-        this.papiSlots = PapiBinding.EMPTY_SLOTS;
+        this.papiSlots = CompiledPapiSlot.EMPTY_ARRAY;
         this.services = null;
         this.sessionLookup = null;
         this.frozen = null;
-        this.inUse = false;
+        FramePool pool = POOL.get();
+        if (pool.depth > 0 && pool.stack[pool.depth - 1] == this) {
+            pool.depth--;
+        }
     }
 
     public WeavePlayerManager.Session session() { return session; }
@@ -216,6 +228,8 @@ public final class RuntimeInvocation implements InvocationContext, VarScope {
 
     @Override public VarScope vars() { return this; }
     @Override public TargetSet scratchTargets() { return scratch; }
+    @Override public Location scratchLocationA() { return scratchLocA; }
+    @Override public Location scratchLocationB() { return scratchLocB; }
     @Override public void setCountAmount(double value) { this.countAmount = value; }
     @Override public void setTargetCount(double value) { this.targetCount = value; }
     @Override public void setBounceIndex(double value) { this.bounceIndex = value; }
@@ -264,13 +278,13 @@ public final class RuntimeInvocation implements InvocationContext, VarScope {
     @Override
     public double builtin(int varSlot) {
         return switch (varSlot) {
-            case BoundNumber.VAR_COUNT_AMOUNT -> countAmount;
-            case BoundNumber.VAR_TARGET_COUNT -> targetCount;
-            case BoundNumber.VAR_BOUNCE_INDEX -> bounceIndex;
-            case BoundNumber.VAR_STACKS -> stacks;
-            case BoundNumber.VAR_STATE_CURRENT -> stateCurrent;
-            case BoundNumber.VAR_STATE_TRIGGER_COUNT -> stateTriggerCount;
-            case BoundNumber.VAR_STATE_REMAINDER -> stateRemainder;
+            case VarScope.VAR_COUNT_AMOUNT -> countAmount;
+            case VarScope.VAR_TARGET_COUNT -> targetCount;
+            case VarScope.VAR_BOUNCE_INDEX -> bounceIndex;
+            case VarScope.VAR_STACKS -> stacks;
+            case VarScope.VAR_STATE_CURRENT -> stateCurrent;
+            case VarScope.VAR_STATE_TRIGGER_COUNT -> stateTriggerCount;
+            case VarScope.VAR_STATE_REMAINDER -> stateRemainder;
             default -> {
                 FrozenFrame ff = this.frozen;
                 if (ff != null) {
@@ -284,36 +298,44 @@ public final class RuntimeInvocation implements InvocationContext, VarScope {
     private double readLiveBuiltin(int slot) {
         Player p = payload.actor;
         return switch (slot) {
-            case BoundNumber.VAR_HP -> p.getHealth();
-            case BoundNumber.VAR_MAX_HP -> maxHp(p);
-            case BoundNumber.VAR_HP_PCT -> {
+            case VarScope.VAR_HP -> p.getHealth();
+            case VarScope.VAR_MAX_HP -> maxHp(p);
+            case VarScope.VAR_HP_PCT -> {
                 double m = maxHp(p);
                 yield m > 0.0 ? p.getHealth() / m : 1.0;
             }
-            case BoundNumber.VAR_FOOD -> p.getFoodLevel();
-            case BoundNumber.VAR_Y -> p.getLocation().getY();
-            case BoundNumber.VAR_EVENT_DAMAGE -> payload.eventDamage;
-            case BoundNumber.VAR_FALL_DISTANCE -> payload.fallDistance > 0.0 ? payload.fallDistance : p.getFallDistance();
-            case BoundNumber.VAR_PLAYER_SPEED -> payload.playerSpeed > 0.0 ? payload.playerSpeed : p.getVelocity().length();
-            case BoundNumber.VAR_EXP_AMOUNT -> payload.expAmount;
-            case BoundNumber.VAR_CHARGE_PCT -> payload.chargePct;
-            case BoundNumber.VAR_TARGET_HP -> payload.primaryEntity != null ? payload.primaryEntity.getHealth() : 0.0;
-            case BoundNumber.VAR_TARGET_MAX_HP -> payload.primaryEntity != null ? maxHp(payload.primaryEntity) : 20.0;
-            case BoundNumber.VAR_TARGET_HP_PCT -> {
+            case VarScope.VAR_FOOD -> p.getFoodLevel();
+            case VarScope.VAR_Y -> {
+                Location loc = p.getLocation(scratchLocA);
+                if (loc == null) loc = p.getLocation();
+                yield loc != null ? loc.getY() : 0.0;
+            }
+            case VarScope.VAR_EVENT_DAMAGE -> payload.eventDamage;
+            case VarScope.VAR_FALL_DISTANCE -> payload.fallDistance > 0.0 ? payload.fallDistance : p.getFallDistance();
+            case VarScope.VAR_PLAYER_SPEED -> payload.playerSpeed > 0.0 ? payload.playerSpeed : p.getVelocity().length();
+            case VarScope.VAR_EXP_AMOUNT -> payload.expAmount;
+            case VarScope.VAR_CHARGE_PCT -> payload.chargePct;
+            case VarScope.VAR_TARGET_HP -> payload.primaryEntity != null ? payload.primaryEntity.getHealth() : 0.0;
+            case VarScope.VAR_TARGET_MAX_HP -> payload.primaryEntity != null ? maxHp(payload.primaryEntity) : 20.0;
+            case VarScope.VAR_TARGET_HP_PCT -> {
                 LivingEntity t = payload.primaryEntity;
                 if (t == null) yield 1.0;
                 double tm = maxHp(t);
                 yield tm > 0.0 ? t.getHealth() / tm : 1.0;
             }
-            case BoundNumber.VAR_DISTANCE -> {
+            case VarScope.VAR_DISTANCE -> {
                 LivingEntity t = payload.primaryEntity;
                 if (t == null || t.getWorld() != p.getWorld()) yield 0.0;
-                yield p.getLocation().distance(t.getLocation());
+                Location pLoc = p.getLocation(scratchLocA);
+                if (pLoc == null) pLoc = p.getLocation();
+                Location tLoc = t.getLocation(scratchLocB);
+                if (tLoc == null) tLoc = t.getLocation();
+                yield (pLoc != null && tLoc != null) ? pLoc.distance(tLoc) : 0.0;
             }
-            case BoundNumber.VAR_LEVEL -> activeLevel();
-            case BoundNumber.VAR_MASTER_LEVEL -> session.state().masterLevel();
-            case BoundNumber.VAR_HELD_ENCHANT_COUNT -> countHeldEnchants(p);
-            case BoundNumber.VAR_ACTIVE_EFFECT_COUNT -> p != null ? p.getActivePotionEffects().size() : 0.0;
+            case VarScope.VAR_LEVEL -> activeLevel();
+            case VarScope.VAR_MASTER_LEVEL -> session.state().masterLevel();
+            case VarScope.VAR_HELD_ENCHANT_COUNT -> countHeldEnchants(p);
+            case VarScope.VAR_ACTIVE_EFFECT_COUNT -> p != null ? p.getActivePotionEffects().size() : 0.0;
             default -> 0.0;
         };
     }
@@ -401,7 +423,7 @@ public final class RuntimeInvocation implements InvocationContext, VarScope {
             long bit = 1L << papiSlot;
             if ((papiDoubleMask & bit) != 0L) return papiDoubles[papiSlot];
             ensureDoubleBuf(slots.length);
-            double val = BoundNumber.fastParseDouble(papiString(papiSlot), slots[papiSlot].defaultValue());
+            double val = FastNumberParser.parseDouble(papiString(papiSlot), slots[papiSlot].defaultValue());
             papiDoubles[papiSlot] = val;
             papiDoubleMask |= bit;
             return val;
@@ -412,7 +434,7 @@ public final class RuntimeInvocation implements InvocationContext, VarScope {
             papiDoubleOverflow = papiDoubleOverflow == null ? new boolean[slots.length - 64] : Arrays.copyOf(papiDoubleOverflow, slots.length - 64);
         }
         if (papiDoubleOverflow[ov]) return papiDoubles[papiSlot];
-        double val = BoundNumber.fastParseDouble(papiString(papiSlot), slots[papiSlot].defaultValue());
+        double val = FastNumberParser.parseDouble(papiString(papiSlot), slots[papiSlot].defaultValue());
         papiDoubles[papiSlot] = val;
         papiDoubleOverflow[ov] = true;
         return val;
@@ -463,34 +485,34 @@ public final class RuntimeInvocation implements InvocationContext, VarScope {
         double[] b = new double[BUILTIN_COUNT];
         Player p = payload.actor;
         double mhp = maxHp(p);
-        b[BoundNumber.VAR_HP] = p.getHealth();
-        b[BoundNumber.VAR_MAX_HP] = mhp;
-        b[BoundNumber.VAR_HP_PCT] = mhp > 0.0 ? p.getHealth() / mhp : 1.0;
-        b[BoundNumber.VAR_FOOD] = p.getFoodLevel();
+        b[VarScope.VAR_HP] = p.getHealth();
+        b[VarScope.VAR_MAX_HP] = mhp;
+        b[VarScope.VAR_HP_PCT] = mhp > 0.0 ? p.getHealth() / mhp : 1.0;
+        b[VarScope.VAR_FOOD] = p.getFoodLevel();
         var pLoc = p.getLocation();
-        b[BoundNumber.VAR_Y] = pLoc != null ? pLoc.getY() : 0.0;
-        b[BoundNumber.VAR_EVENT_DAMAGE] = payload.eventDamage;
-        b[BoundNumber.VAR_FALL_DISTANCE] = payload.fallDistance > 0.0 ? payload.fallDistance : p.getFallDistance();
+        b[VarScope.VAR_Y] = pLoc != null ? pLoc.getY() : 0.0;
+        b[VarScope.VAR_EVENT_DAMAGE] = payload.eventDamage;
+        b[VarScope.VAR_FALL_DISTANCE] = payload.fallDistance > 0.0 ? payload.fallDistance : p.getFallDistance();
         var pVel = p.getVelocity();
-        b[BoundNumber.VAR_PLAYER_SPEED] = payload.playerSpeed > 0.0 ? payload.playerSpeed : (pVel != null ? pVel.length() : 0.0);
-        b[BoundNumber.VAR_EXP_AMOUNT] = payload.expAmount;
-        b[BoundNumber.VAR_CHARGE_PCT] = payload.chargePct;
+        b[VarScope.VAR_PLAYER_SPEED] = payload.playerSpeed > 0.0 ? payload.playerSpeed : (pVel != null ? pVel.length() : 0.0);
+        b[VarScope.VAR_EXP_AMOUNT] = payload.expAmount;
+        b[VarScope.VAR_CHARGE_PCT] = payload.chargePct;
         LivingEntity t = payload.primaryEntity;
         if (t != null) {
             double tm = maxHp(t);
-            b[BoundNumber.VAR_TARGET_HP] = t.getHealth();
-            b[BoundNumber.VAR_TARGET_MAX_HP] = tm;
-            b[BoundNumber.VAR_TARGET_HP_PCT] = tm > 0.0 ? t.getHealth() / tm : 1.0;
+            b[VarScope.VAR_TARGET_HP] = t.getHealth();
+            b[VarScope.VAR_TARGET_MAX_HP] = tm;
+            b[VarScope.VAR_TARGET_HP_PCT] = tm > 0.0 ? t.getHealth() / tm : 1.0;
             var tLoc = t.getLocation();
-            b[BoundNumber.VAR_DISTANCE] = (pLoc != null && tLoc != null && t.getWorld() == p.getWorld()) ? pLoc.distance(tLoc) : 0.0;
+            b[VarScope.VAR_DISTANCE] = (pLoc != null && tLoc != null && t.getWorld() == p.getWorld()) ? pLoc.distance(tLoc) : 0.0;
         } else {
-            b[BoundNumber.VAR_TARGET_HP_PCT] = 1.0;
+            b[VarScope.VAR_TARGET_HP_PCT] = 1.0;
         }
-        b[BoundNumber.VAR_LEVEL] = activeLevel();
-        b[BoundNumber.VAR_MASTER_LEVEL] = session.state().masterLevel();
-        b[BoundNumber.VAR_HELD_ENCHANT_COUNT] = countHeldEnchants(p);
+        b[VarScope.VAR_LEVEL] = activeLevel();
+        b[VarScope.VAR_MASTER_LEVEL] = session.state().masterLevel();
+        b[VarScope.VAR_HELD_ENCHANT_COUNT] = countHeldEnchants(p);
         var activeEffects = p != null ? p.getActivePotionEffects() : null;
-        b[BoundNumber.VAR_ACTIVE_EFFECT_COUNT] = activeEffects != null ? activeEffects.size() : 0.0;
+        b[VarScope.VAR_ACTIVE_EFFECT_COUNT] = activeEffects != null ? activeEffects.size() : 0.0;
 
         double[] stats = session.statValues().clone();
         double[] res = session.resourceValues().clone();

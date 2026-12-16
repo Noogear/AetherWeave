@@ -1,9 +1,11 @@
 package com.aether.weave.api.spi;
 
+import com.aether.math.bound.BoundNumber;
 import com.aether.weave.api.spi.BoundValues.BoundText;
 import com.aether.weave.api.spi.BoundValues.BoundValue;
 import com.aether.weave.api.spi.BoundValues.CompiledTag;
 import com.aether.weave.api.spi.StrandRuntime.CompileContext;
+import com.aether.weave.api.spi.StrandRuntime.VarScope;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Locale;
@@ -38,27 +40,27 @@ public final class ParamReader {
         return v != null ? v : params.get(alias);
     }
 
-    public BoundNumber num(String key, double fallback) {
+    public BoundNumber<VarScope> num(String key, double fallback) {
         return ctx.number(params.get(key), fallback);
     }
 
-    public BoundNumber num(String key, String alias, double fallback) {
+    public BoundNumber<VarScope> num(String key, String alias, double fallback) {
         return ctx.number(raw(key, alias), fallback);
     }
 
-    public BoundNumber ticks(String key, long fallbackTicks) {
+    public BoundNumber<VarScope> ticks(String key, long fallbackTicks) {
         return ctx.durationTicks(params.get(key), fallbackTicks);
     }
 
-    public BoundNumber ticks(String key, String alias, long fallbackTicks) {
+    public BoundNumber<VarScope> ticks(String key, String alias, long fallbackTicks) {
         return ctx.durationTicks(raw(key, alias), fallbackTicks);
     }
 
-    public BoundNumber millis(String key, long fallbackMillis) {
+    public BoundNumber<VarScope> millis(String key, long fallbackMillis) {
         return ctx.durationMillis(params.get(key), fallbackMillis);
     }
 
-    public BoundNumber millis(String key, String alias, long fallbackMillis) {
+    public BoundNumber<VarScope> millis(String key, String alias, long fallbackMillis) {
         return ctx.durationMillis(raw(key, alias), fallbackMillis);
     }
 
@@ -70,11 +72,11 @@ public final class ParamReader {
         String s = v.toString().trim();
         if ("true".equalsIgnoreCase(s)) return true;
         if ("false".equalsIgnoreCase(s)) return false;
-        BoundNumber bn = ctx.number(s, fallback ? 1.0 : 0.0);
+        BoundNumber<VarScope> bn = ctx.number(s, fallback ? 1.0 : 0.0);
         return bn.isConstant() ? bn.constantValue() != 0.0 : fallback;
     }
 
-    public BoundNumber boolNumber(String key, boolean fallback) {
+    public BoundNumber<VarScope> boolNumber(String key, boolean fallback) {
         return ctx.number(params.get(key), fallback ? 1.0 : 0.0);
     }
 

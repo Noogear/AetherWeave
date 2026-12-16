@@ -2,6 +2,7 @@ package com.aether.weave.plugin.ui;
 
 import com.aether.config.paper.MessageBundle;
 import com.aether.math.MathEngine;
+import com.aether.text.placeholder.PapiSlotBinder;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.model.BehaviorSpec;
 import com.aether.weave.api.model.BudgetMode;
@@ -14,7 +15,6 @@ import com.aether.weave.api.profile.ProfileModels.DisciplineProgress;
 import com.aether.weave.api.profile.ProfileModels.PlayerWeaveView;
 import com.aether.weave.api.profile.ProfileModels.SkillProgress;
 import com.aether.weave.engine.augment.AugmentCompiler;
-import com.aether.weave.engine.compile.PapiBinding;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.graph.GraphCompiler.CompiledNode;
 import com.aether.weave.engine.runtime.CompiledPlayerWeave;
@@ -401,7 +401,7 @@ public final class SkillCardFormatter {
     }
 
     private static String formatTicksExpr(String expr, Map<String, Double> env) {
-        if (PapiBinding.hasDynamicMarkers(expr)) return expr;
+        if (PapiSlotBinder.hasDynamicMarkers(expr)) return expr;
         OptionalDouble v = tryFold(expr, env);
         if (v.isEmpty()) return expr;
         double ticks = v.getAsDouble();
@@ -410,7 +410,7 @@ public final class SkillCardFormatter {
     }
 
     private static String formatNumExpr(String expr, Map<String, Double> env) {
-        if (PapiBinding.hasDynamicMarkers(expr)) return expr;
+        if (PapiSlotBinder.hasDynamicMarkers(expr)) return expr;
         OptionalDouble v = tryFold(expr, env);
         return v.isPresent() ? WeaveTextHelper.fmt(v.getAsDouble()) : expr;
     }

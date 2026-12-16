@@ -69,9 +69,7 @@ class BuiltinContentPackTest {
         };
         pack.registerPrimitives(fake);
         assertFalse(registered.get(Category.TRIGGER).isEmpty(), "Triggers must be registered");
-        assertFalse(registered.get(Category.CONDITION).isEmpty(), "Conditions must be registered");
-        assertFalse(registered.get(Category.DELIVERY).isEmpty(), "Deliveries must be registered");
-        assertFalse(registered.get(Category.TARGETER).isEmpty(), "Targeters must be registered");
+        assertFalse(registered.get(Category.CUE).isEmpty(), "Cues must be registered");
         assertFalse(registered.get(Category.EFFECT).isEmpty(), "Effects must be registered");
         assertFalse(modules.isEmpty(), "Tier 3 MechanicModules must be registered");
     }

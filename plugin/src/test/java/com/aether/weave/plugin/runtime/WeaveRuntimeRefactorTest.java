@@ -1,23 +1,25 @@
 package com.aether.weave.plugin.runtime;
 
+import com.aether.math.bound.BoundNumber;
+import com.aether.runtime.slot.IndexTable;
+import com.aether.runtime.tag.EntityTagContainer;
 import com.aether.text.AetherText;
+import com.aether.text.placeholder.CompiledPapiSlot;
 import com.aether.text.placeholder.ExternalPlaceholderBackend;
+import com.aether.text.placeholder.PapiSlotCollector;
 import com.aether.weave.api.WeaveKey;
-import com.aether.weave.api.spi.BoundNumber;
 import com.aether.weave.api.spi.BoundValues.CompiledTag;
 import com.aether.weave.api.spi.StrandRuntime.TargetSet;
 import com.aether.weave.api.spi.StrandRuntime.TriggerPayload;
 import com.aether.weave.api.spi.StrandRuntime.TriggerSink;
+import com.aether.weave.api.spi.StrandRuntime.VarScope;
 import com.aether.weave.api.spi.StrandRuntime.WeaveServices;
 import com.aether.weave.engine.compile.FormulaBinder;
-import com.aether.weave.engine.compile.PapiBinding;
-import com.aether.weave.engine.compile.SlotTables;
 import com.aether.weave.engine.compile.WeaveCompiler;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.registry.DefaultStrandRegistry;
 import com.aether.weave.engine.runtime.BehaviorPlanCompiler;
 import com.aether.weave.engine.runtime.CompiledPlayerWeave;
-import com.aether.weave.engine.runtime.EntityTagContainer;
 import com.aether.weave.engine.runtime.LearningTransactionEngine;
 import com.aether.weave.engine.runtime.ProfileState;
 import com.aether.weave.plugin.runtime.primitives.BuiltinModifiers;
@@ -93,13 +95,13 @@ class WeaveRuntimeRefactorTest {
         WeaveRegistrySnapshot snap = new WeaveCompiler(new DefaultStrandRegistry()).compile(dir).snapshot();
         assertNotNull(snap);
 
-        PapiBinding.SlotCollector collector = new PapiBinding.SlotCollector();
-        BoundNumber expr = FormulaBinder.bindObject(
+        PapiSlotCollector collector = new PapiSlotCollector();
+        BoundNumber<VarScope> expr = FormulaBinder.bindObject(
                 "%mock_power:-5% + %mock_power:-5% * 2 + 1",
                 0.0, false, Map.of(), Map.of(),
-                snap.slots(), SlotTables.IndexTable.EMPTY, 0L, null, collector);
+                snap.slots(), IndexTable.EMPTY, 0L, null, collector);
         assertEquals(1, collector.size(), "Identical PAPI tokens must share one compiled slot");
-        PapiBinding.CompiledPapiSlot[] slots = collector.toArray();
+        CompiledPapiSlot[] slots = collector.toArray();
 
         AtomicInteger calls = new AtomicInteger();
         ExternalPlaceholderBackend backend = (_, id, params) -> {
@@ -547,7 +549,7 @@ class WeaveRuntimeRefactorTest {
 
         var bound = weave.behaviorsForTriggerSlot(snap.slots().triggers().slotOf("shift_right_click"))[0];
         TriggerPayload payload = new TriggerPayload(stubPlayer, "shift_right_click", null);
-        RuntimeInvocation inv = RuntimeInvocation.acquire(payload, session, snap, bound, new com.aether.weave.engine.compile.PapiBinding.CompiledPapiSlot[0], svc, _ -> session);
+        RuntimeInvocation inv = RuntimeInvocation.acquire(payload, session, snap, bound, CompiledPapiSlot.EMPTY_ARRAY, svc, _ -> session);
         TargetSet scratch = inv.scratchTargets();
         scratch.singleEntity = stubPlayer;
         try {
@@ -672,6 +674,95 @@ class WeaveRuntimeRefactorTest {
         assertEquals(1, boltBound.plan().effects()[1].execute(inv, new TargetSet()));
         assertEquals(1, probeHits.get());
         assertEquals(java.util.List.of(sparkId), triggered, "Directed cast_relay must trigger downstream Form spark");
+    }
+
+    @Test
+    void worldFoldingConstantIfAndLazyTargetSetOptimizeHotPath(@TempDir Path dir) throws IOException {
+        write(dir, "disciplines/kinetic.yml", "id: kinetic\nname: Kinetic\n");
+        write(dir, "skills/kinetic/world_folded.yml", """
+                name: World Folded
+                max-level: 1
+                on-attack#nether_only:
+                  when: ["world:boss_arena"]
+                  do:
+                    - if:
+                        when: ["1"]
+                        do: [{ probe: true }]
+                        else: [{ cancel: true }]
+                    - if:
+                        when: ["0"]
+                        do: [{ cancel: true }]
+                        else: [{ probe: true }]
+                """);
+
+        DefaultStrandRegistry reg = new DefaultStrandRegistry();
+        com.aether.weave.plugin.runtime.primitives.BuiltinConditions.registerAll(reg);
+        com.aether.weave.plugin.runtime.primitives.ControlFlowEffects.registerAll(reg);
+        com.aether.weave.plugin.runtime.primitives.CombatEffects.registerAll(reg);
+        AtomicInteger probeHits = new AtomicInteger(0);
+        reg.registerEffect(
+                com.aether.weave.api.spi.PrimitiveMetadata.simple(
+                        com.aether.weave.api.spi.PrimitiveMetadata.Category.EFFECT, "probe", "test", true),
+                (_, _) -> (_, _) -> probeHits.incrementAndGet());
+
+        WeaveRegistrySnapshot snap = new WeaveCompiler(reg).compile(dir).snapshot();
+        assertNotNull(snap);
+        ProfileState st = new ProfileState(UUID.randomUUID(), 1L);
+        st.setGlobalPoints(2);
+        WeaveKey skillId = WeaveKey.of("kinetic", "world_folded");
+        assertTrue(LearningTransactionEngine.learnOrUpgrade(snap, st, skillId,
+                LearningTransactionEngine.GateChecks.ALLOW_ALL, 1L).result().success());
+
+        int attackSlot = snap.slots().triggers().slotOf("attack");
+        // In "world", world:boss_arena folds to ALWAYS_FALSE -> dead-eliminated from dispatchByTrigger!
+        CompiledPlayerWeave wrongWorld = CompiledPlayerWeave.compile(snap, st.toView(), "world", 1L, reg, BehaviorPlanCompiler.Support.EMPTY);
+        assertEquals(0, wrongWorld.behaviorsForTriggerSlot(attackSlot).length,
+                "world:boss_arena must dead-eliminate behavior when compiled in 'world'");
+
+        // In "boss_arena", world:boss_arena folds to ALWAYS_TRUE (when.length == 0), and constant if() branches inline directly
+        CompiledPlayerWeave rightWorld = CompiledPlayerWeave.compile(snap, st.toView(), "boss_arena", 2L, reg, BehaviorPlanCompiler.Support.EMPTY);
+        var behaviors = rightWorld.behaviorsForTriggerSlot(attackSlot);
+        assertEquals(1, behaviors.length);
+        var plan = behaviors[0].plan();
+        assertNotNull(plan);
+        assertEquals(0, plan.when().length, "world:boss_arena must fold away in matching world");
+        assertEquals(2, plan.effects().length);
+        assertFalse(plan.effects()[0] instanceof com.aether.weave.engine.runtime.CoreEffect.Branch,
+                "Constant-true if must inline then-branch without Branch wrapper");
+        assertFalse(plan.effects()[1] instanceof com.aether.weave.engine.runtime.CoreEffect.Branch,
+                "Constant-false if must inline else-branch without Branch wrapper");
+
+        // Verify TargetSet.setEntityLazy avoids eager getLocation() allocation until resolvedLocation() is queried
+        AtomicInteger locCalls = new AtomicInteger(0);
+        org.bukkit.Location stubLoc = new org.bukkit.Location(null, 1, 2, 3);
+        org.bukkit.entity.LivingEntity mockMob = (org.bukkit.entity.LivingEntity) Proxy.newProxyInstance(
+                org.bukkit.entity.LivingEntity.class.getClassLoader(),
+                new Class<?>[]{org.bukkit.entity.LivingEntity.class},
+                (_, method, _) -> switch (method.getName()) {
+                    case "getLocation" -> { locCalls.incrementAndGet(); yield stubLoc; }
+                    case "getScoreboardTags" -> java.util.Set.of("aw_tag:state.marked.sunder");
+                    default -> null;
+                });
+        TargetSet ts = new TargetSet();
+        ts.setEntityLazy(mockMob);
+        assertEquals(0, locCalls.get(), "setEntityLazy must not eagerly call getLocation()");
+        assertSame(mockMob, ts.singleEntity);
+        assertSame(stubLoc, ts.resolvedLocation());
+        assertEquals(1, locCalls.get(), "resolvedLocation() must materialize location lazily once");
+        assertSame(stubLoc, ts.resolvedLocation());
+        assertEquals(1, locCalls.get(), "resolvedLocation() must cache materialized location");
+
+        // Verify HostWeaveServices.hasEntityTag zero-alloc hierarchical matching on non-player mobs
+        var services = new HostWeaveServices(
+                null, null, null, null, null, null, null, null, null, null, null, null,
+                new com.aether.weave.plugin.sandbox.CuePlayer(new com.aether.packet.fx.FxBudget(), null),
+                null, () -> snap, () -> null);
+        var exactSunder = snap.sunderTag();
+        var parentMarked = com.aether.weave.api.spi.BoundValues.CompiledTag.compile("state.marked", -1, snap.runtimeRules().entityTagPrefix());
+        var partialPrefix = com.aether.weave.api.spi.BoundValues.CompiledTag.compile("state.mark", -1, snap.runtimeRules().entityTagPrefix());
+        assertTrue(services.hasEntityTag(mockMob, exactSunder));
+        assertTrue(services.hasEntityTag(mockMob, parentMarked));
+        assertFalse(services.hasEntityTag(mockMob, partialPrefix), "Partial prefix without '.' boundary must not match");
     }
 
     private static void write(Path root, String rel, String content) throws IOException {

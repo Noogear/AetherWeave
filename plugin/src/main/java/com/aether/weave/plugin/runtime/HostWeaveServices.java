@@ -16,7 +16,9 @@ import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.model.DomainDefinitions.LootEntry;
 import com.aether.weave.api.model.DomainDefinitions.LootPoolDefinition;
 import com.aether.weave.api.model.SkillDefinition;
-import com.aether.weave.api.model.StatOperation;
+import com.aether.protection.combat.DamagePipeline;
+import com.aether.protection.combat.DamagePipeline.CompiledDamageType;
+import com.aether.runtime.stat.StatOperation;
 import com.aether.weave.api.model.WeaveSpecs.MilestoneSpec;
 import com.aether.weave.api.spi.BoundValues.CompiledCueBatch;
 import com.aether.weave.api.spi.BoundValues.CompiledTag;
@@ -29,15 +31,13 @@ import com.aether.weave.api.spi.StrandRuntime.TriggerPayload;
 import com.aether.weave.api.spi.StrandRuntime.TriggerSink;
 import com.aether.weave.api.spi.StrandRuntime.WeaveServices;
 import com.aether.weave.api.spi.WeaveCapabilities.*;
-import com.aether.weave.api.tag.WeaveTag;
-import com.aether.weave.engine.combat.DamagePipeline;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
-import com.aether.weave.engine.compile.WeaveRegistrySnapshot.CompiledDamageType;
+import com.aether.weave.engine.runtime.CoreEffect;
 import com.aether.weave.engine.runtime.LearningTransactionEngine;
 import com.aether.weave.engine.runtime.ProfileState;
 import com.aether.weave.plugin.sandbox.CuePlayer;
 import com.aether.weave.plugin.sandbox.HistoryRewindBuffer;
-import com.aether.weave.plugin.sandbox.ManagedBlockService;
+import com.aether.protection.sandbox.ManagedBlockService;
 import com.aether.trigger.filter.PlacedBlockTracker;
 import com.aether.packet.visual.PrivateVisualService;
 import com.aether.protection.sandbox.TempBlockService;
@@ -102,7 +102,7 @@ public final class HostWeaveServices implements WeaveServices {
     private final HudCompositor hud;
     private final Supplier<WeaveRegistrySnapshot> snapshotSupplier;
     private final Supplier<MessageBundle> messagesSupplier;
-    private final com.aether.action.ActionRegistry actionRegistry = com.aether.action.ActionRegistry.createDefault();
+    private final com.aether.action.ActionRegistry actionRegistry;
     private final LoadingCache<String, Action> actionCache;
     private final Map<Class<?>, Object> capabilities = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, Long> fallImmunityUntilMs = new ConcurrentHashMap<>();
@@ -137,6 +137,7 @@ public final class HostWeaveServices implements WeaveServices {
             Supplier<MessageBundle> messagesSupplier
     ) {
         this.plugin = plugin;
+        this.actionRegistry = com.aether.action.ActionRegistry.sharedOrLocal(plugin);
         this.scheduler = scheduler;
         this.players = players;
         this.blockProtection = blockProtection;
@@ -291,28 +292,57 @@ public final class HostWeaveServices implements WeaveServices {
 
     private record DistEntity(LivingEntity entity, double distSq) {}
 
+    private static final class QueryScratch {
+        final Location tmpLoc = new Location(null, 0, 0, 0);
+        final double[] nearest = new double[32];
+        final DamagePipeline.CompiledEvalOut evalOut = new DamagePipeline.CompiledEvalOut();
+    }
+
+    private static final ThreadLocal<QueryScratch> SCRATCH = ThreadLocal.withInitial(QueryScratch::new);
+
     @Override
     public List<LivingEntity> queryEntitiesInSphere(Player actor, Location center, double radius, TeamFilter team, boolean excludePassive, int max, TargetSort sort) {
         if (center.getWorld() == null || max <= 0) return List.of();
         double rSq = radius * radius;
         boolean sortByDist = sort == TargetSort.NEAREST;
-        List<DistEntity> ranked = sortByDist ? new ArrayList<>() : null;
-        List<LivingEntity> out = sortByDist ? null : new ArrayList<>();
-        for (Entity e : center.getWorld().getNearbyEntities(center, radius, radius, radius)) {
-            if (!(e instanceof LivingEntity le) || le.isDead()) continue;
-            double dSq = le.getLocation().distanceSquared(center);
-            if (dSq > rSq) continue;
-            TeamRelation rel = combatProtection.relation(actor, le);
-            boolean keep = switch (team) {
-                case ALLY -> rel == TeamRelation.ALLY || rel == TeamRelation.SELF;
-                case ANY -> rel != TeamRelation.SELF;
-                case SELF -> rel == TeamRelation.SELF;
-                case ENEMY -> rel == TeamRelation.ENEMY || (rel == TeamRelation.NEUTRAL && !excludePassive);
-            };
-            if (!keep) continue;
-            if (excludePassive && combatProtection.isPassiveEntity(le)) continue;
-            if (ranked != null) ranked.add(new DistEntity(le, dSq));
-            else out.add(le);
+        QueryScratch scratch = SCRATCH.get();
+        double[] nearest = sortByDist && max <= 32 ? scratch.nearest : null;
+        List<DistEntity> ranked = sortByDist && nearest == null ? new ArrayList<>() : null;
+        List<LivingEntity> out = ranked == null ? new ArrayList<>() : null;
+        Location tmp = scratch.tmpLoc;
+        try {
+            for (Entity e : center.getWorld().getNearbyEntities(center, radius, radius, radius)) {
+                if (!(e instanceof LivingEntity le) || le.isDead()) continue;
+                Location loc = le.getLocation(tmp);
+                if (loc == null) loc = le.getLocation();
+                double dSq = loc.distanceSquared(center);
+                if (dSq > rSq) continue;
+                TeamRelation rel = combatProtection.relation(actor, le);
+                boolean keep = switch (team) {
+                    case ALLY -> rel == TeamRelation.ALLY || rel == TeamRelation.SELF;
+                    case ANY -> rel != TeamRelation.SELF;
+                    case SELF -> rel == TeamRelation.SELF;
+                    case ENEMY -> rel == TeamRelation.ENEMY || (rel == TeamRelation.NEUTRAL && !excludePassive);
+                };
+                if (!keep) continue;
+                if (excludePassive && combatProtection.isPassiveEntity(le)) continue;
+                if (nearest != null) {
+                    int size = out.size();
+                    if (size == max && dSq >= nearest[max - 1]) continue;
+                    int i = Math.min(size, max - 1);
+                    if (size < max) out.add(le);
+                    while (i > 0 && nearest[i - 1] > dSq) {
+                        nearest[i] = nearest[i - 1];
+                        out.set(i, out.get(i - 1));
+                        i--;
+                    }
+                    nearest[i] = dSq;
+                    out.set(i, le);
+                } else if (ranked != null) ranked.add(new DistEntity(le, dSq));
+                else out.add(le);
+            }
+        } finally {
+            tmp.setWorld(null);
         }
         if (ranked != null) {
             ranked.sort(Comparator.comparingDouble(DistEntity::distSq));
@@ -335,23 +365,38 @@ public final class HostWeaveServices implements WeaveServices {
         if (from.getWorld() == null) return null;
         LivingEntity best = null;
         double bestDist = radius * radius;
-        for (Entity e : from.getWorld().getNearbyEntities(from, radius, radius, radius)) {
-            if (!(e instanceof LivingEntity le) || le.isDead() || le.getUniqueId().equals(actor.getUniqueId())) continue;
-            if (excluded.contains(le.getUniqueId())) continue;
-            if (combatProtection.relation(actor, le) != TeamRelation.ENEMY) continue;
-            double d = le.getLocation().distanceSquared(from);
-            if (d < bestDist) {
-                bestDist = d;
-                best = le;
+        Location tmp = SCRATCH.get().tmpLoc;
+        try {
+            for (Entity e : from.getWorld().getNearbyEntities(from, radius, radius, radius)) {
+                if (!(e instanceof LivingEntity le) || le.isDead() || le.getUniqueId().equals(actor.getUniqueId())) continue;
+                if (excluded.contains(le.getUniqueId())) continue;
+                if (combatProtection.relation(actor, le) != TeamRelation.ENEMY) continue;
+                Location loc = le.getLocation(tmp);
+                if (loc == null) loc = le.getLocation();
+                double d = loc.distanceSquared(from);
+                if (d < bestDist) {
+                    bestDist = d;
+                    best = le;
+                }
             }
+        } finally {
+            tmp.setWorld(null);
         }
         return best;
     }
 
     @Override
     public void dealSkillDamage(Player actor, LivingEntity target, double amount, int primaryElementSlot, int secondaryElementSlot, double convertRatio, String skillId, @Nullable String sourceTag) {
-        WeavePlayerManager.Session session = players.session(actor.getUniqueId());
-        WeaveRegistrySnapshot snap = snapshotSupplier.get();
+        dealSkillDamage(null, actor, target, amount, primaryElementSlot, secondaryElementSlot, convertRatio, skillId, sourceTag);
+    }
+
+    @Override
+    public void dealSkillDamage(@Nullable com.aether.weave.api.spi.StrandRuntime.InvocationContext invocation,
+                                Player actor, LivingEntity target, double amount, int primaryElementSlot,
+                                int secondaryElementSlot, double convertRatio, String skillId, @Nullable String sourceTag) {
+        RuntimeInvocation frame = invocation instanceof RuntimeInvocation ri ? ri : null;
+        WeavePlayerManager.Session session = frame != null ? frame.session() : players.session(actor.getUniqueId());
+        WeaveRegistrySnapshot snap = frame != null ? frame.snapshot() : snapshotSupplier.get();
         if (session == null || snap == null || amount <= 0.0) return;
 
         CompiledDamageType primaryDt = snap.damageTypeAt(primaryElementSlot);
@@ -362,86 +407,132 @@ public final class HostWeaveServices implements WeaveServices {
         int cdSlot = snap.critDamageStatSlot();
         double cc = (ccSlot >= 0 && ccSlot < stats.length) ? stats[ccSlot] : rules.defaultCritChance();
         double cd = (cdSlot >= 0 && cdSlot < stats.length) ? stats[cdSlot] : rules.defaultCritDamage();
-        int lsSlot = snap.slots().stats().slotOf("lifesteal");
+        int lsSlot = snap.lifestealStatSlot();
         double lifestealRatio = (lsSlot >= 0 && lsSlot < stats.length) ? Math.max(0.0, Math.min(0.50, stats[lsSlot])) : 0.0;
-        int penSlot = snap.slots().stats().slotOf("armor_pen");
+        int penSlot = snap.armorPenStatSlot();
         double armorPen = (penSlot >= 0 && penSlot < stats.length) ? Math.max(0.0, Math.min(0.85, stats[penSlot])) : 0.0;
         double critRoll = ThreadLocalRandom.current().nextDouble();
         int nextDepth = DamagePipeline.currentChainDepth() + 1;
+
+        if (!CoreEffect.IS_FOLIA || Bukkit.isOwnedByCurrentRegion(target)) {
+            applySkillDamage(snap, session, actor, target, amount, primaryDt, secondaryDt, convertRatio,
+                    cc, cd, critRoll, lifestealRatio, armorPen, nextDepth, skillId, sourceTag);
+        } else {
+            target.getScheduler().execute(plugin, () -> applySkillDamage(
+                    snap, session, actor, target, amount, primaryDt, secondaryDt, convertRatio,
+                    cc, cd, critRoll, lifestealRatio, armorPen, nextDepth, skillId, sourceTag), null, 1L);
+        }
+    }
+
+    private void applySkillDamage(
+            WeaveRegistrySnapshot snap,
+            WeavePlayerManager.Session session,
+            Player actor,
+            LivingEntity target,
+            double amount,
+            CompiledDamageType primaryDt,
+            @Nullable CompiledDamageType secondaryDt,
+            double convertRatio,
+            double cc,
+            double cd,
+            double critRoll,
+            double lifestealRatio,
+            double armorPen,
+            int nextDepth,
+            String skillId,
+            @Nullable String sourceTag
+    ) {
+        if (!target.isValid() || target.isDead()) return;
+        double primaryRes = readTargetResistance(target, primaryDt.resistanceStatSlot());
+        double secondaryRes = secondaryDt != null ? readTargetResistance(target, secondaryDt.resistanceStatSlot()) : 0.0;
+
+        double eveDamageMult = 0.0;
+        if (hasEntityTag(target, snap.sunderTag())) eveDamageMult += 0.15;
+        if (hasEntityTag(target, snap.arcaneEchoTag())) eveDamageMult += 0.15;
+        CompiledTag galeTag = snap.galeCritTag();
+        boolean hasGale = galeTag.actorSlot() >= 0
+                ? session.tags().hasTagSlot(galeTag.actorSlot())
+                : session.tags().hasTag(galeTag.tag());
+        double eveCrit = hasGale ? 0.25 : 0.0;
+
+        DamagePipeline.CompiledEvalOut out = SCRATCH.get().evalOut;
+        DamagePipeline.evaluateCompiled(
+                amount, 0.0, primaryDt, secondaryDt, convertRatio,
+                cc, cd, critRoll,
+                0.0, 1.0, 0.0, primaryRes, secondaryRes, target.getAbsorptionAmount(),
+                lifestealRatio, 0.0,
+                0.0, eveCrit, eveDamageMult, out
+        );
+        // Copy out all primitives before calling target.damage(...) so nested re-entrant damage calls are safe.
+        double totalToApply = out.finalDamage + out.absorbedByShield;
+        if (totalToApply <= 0.0) return;
+        double primaryDmg = out.primaryDamage;
+        double secondaryDmg = out.secondaryDamage;
+        boolean pBypass = primaryDt.bypassArmor() || out.primaryBypassArmor;
+        boolean hasSec = secondaryDt != null && secondaryDmg > 0.0;
+        boolean sBypass = hasSec && (secondaryDt.bypassArmor() || out.secondaryBypassArmor);
+        boolean critical = out.critical;
+        double lifestealHeal = out.lifestealHeal;
+
         UUID actorId = actor.getUniqueId();
-        UUID targetId = target.getUniqueId();
-        CompiledTag sunderTag = compileEntityTag(snap, "state.marked.sunder");
-        CompiledTag arcaneEchoTag = compileEntityTag(snap, "state.marked.arcane_echo");
-        CompiledTag galeCritTag = compileEntityTag(snap, "state.gale_crit");
-
-        Runnable apply = () -> {
-            if (!target.isValid() || target.isDead()) return;
-            double primaryRes = readTargetResistance(target, primaryDt.resistanceStatSlot());
-            double secondaryRes = secondaryDt != null ? readTargetResistance(target, secondaryDt.resistanceStatSlot()) : 0.0;
-            DamagePipeline.EvEStatSource eve = (_, _, key, _) -> switch (key) {
-                case "damage_multiplier" -> {
-                    double bonus = 0.0;
-                    if (hasEntityTag(target, sunderTag)) bonus += 0.15;
-                    if (hasEntityTag(target, arcaneEchoTag)) bonus += 0.15;
-                    yield bonus;
+        DamagePipeline.runWithOriginAtDepth(actorId, skillId, sourceTag, nextDepth, () -> {
+            if (pBypass && (!hasSec || sBypass)) {
+                DamageSource src = DamageSource.builder(DamageType.GENERIC)
+                        .withCausingEntity(actor).withDirectEntity(actor).build();
+                target.damage(totalToApply, src);
+            } else {
+                double bypassAmt = (pBypass ? primaryDmg : 0.0) + (sBypass ? secondaryDmg : 0.0);
+                double normalAmt = Math.max(0.0, totalToApply - bypassAmt);
+                if (armorPen > 0.0 && normalAmt > 0.0) {
+                    double penetrated = normalAmt * armorPen;
+                    bypassAmt += penetrated;
+                    normalAmt -= penetrated;
                 }
-                case "crit_chance" -> hasActorTag(actorId, galeCritTag) ? 0.25 : 0.0;
-                default -> 0.0;
-            };
-            DamagePipeline.DamageRequest req = new DamagePipeline.DamageRequest(
-                    actorId, targetId, amount, 0.0,
-                    primaryDt.id(), secondaryDt != null ? secondaryDt.id() : null, convertRatio,
-                    cc, cd, critRoll,
-                    0.0, 1.0, 0.0, primaryRes, secondaryRes, target.getAbsorptionAmount(),
-                    lifestealRatio, 0.0, sourceTag, DamagePipeline.EvalMode.CONSUME
-            );
-            DamagePipeline.DamageResult res = DamagePipeline.evaluate(req, snap.damageTypes(), eve);
-            double totalToApply = res.finalDamage() + res.absorbedByShield();
-            if (totalToApply <= 0.0) return;
-
-            boolean pBypass = primaryDt.bypassArmor() || res.primaryBypassArmor();
-            boolean hasSec = secondaryDt != null && res.secondaryDamage() > 0.0;
-            boolean sBypass = hasSec && (secondaryDt.bypassArmor() || res.secondaryBypassArmor());
-            DamagePipeline.runWithOriginAtDepth(actorId, skillId, sourceTag, nextDepth, () -> {
-                if (pBypass && (!hasSec || sBypass)) {
+                if (normalAmt > 0.0) {
+                    target.damage(normalAmt, actor);
+                }
+                if (bypassAmt > 0.0 && target.isValid() && !target.isDead()) {
+                    int prevNoDmg = target.getNoDamageTicks();
+                    target.setNoDamageTicks(0);
                     DamageSource src = DamageSource.builder(DamageType.GENERIC)
                             .withCausingEntity(actor).withDirectEntity(actor).build();
-                    target.damage(totalToApply, src);
-                } else {
-                    double bypassAmt = (pBypass ? res.primaryDamage() : 0.0) + (sBypass ? res.secondaryDamage() : 0.0);
-                    double normalAmt = Math.max(0.0, totalToApply - bypassAmt);
-                    if (armorPen > 0.0 && normalAmt > 0.0) {
-                        double penetrated = normalAmt * armorPen;
-                        bypassAmt += penetrated;
-                        normalAmt -= penetrated;
-                    }
-                    if (normalAmt > 0.0) {
-                        target.damage(normalAmt, actor);
-                    }
-                    if (bypassAmt > 0.0 && target.isValid() && !target.isDead()) {
-                        int prevNoDmg = target.getNoDamageTicks();
-                        target.setNoDamageTicks(0);
-                        DamageSource src = DamageSource.builder(DamageType.GENERIC)
-                                .withCausingEntity(actor).withDirectEntity(actor).build();
-                        target.damage(bypassAmt, src);
-                        target.setNoDamageTicks(prevNoDmg);
-                    }
+                    target.damage(bypassAmt, src);
+                    target.setNoDamageTicks(prevNoDmg);
                 }
-            });
-            if (res.lifestealHeal() > 0.05) {
-                double healAmt = res.lifestealHeal();
-                scheduler.runHereOrForEntity(actor, () -> {
+            }
+        });
+        if (lifestealHeal > 0.05) {
+            if (!CoreEffect.IS_FOLIA || Bukkit.isOwnedByCurrentRegion(actor)) {
+                if (actor.isOnline() && !actor.isDead()) {
+                    actor.setHealth(Math.min(RuntimeInvocation.maxHp(actor), actor.getHealth() + lifestealHeal));
+                }
+            } else {
+                scheduler.runForEntity(actor, () -> {
                     if (!actor.isOnline() || actor.isDead()) return;
-                    double max = RuntimeInvocation.maxHp(actor);
-                    actor.setHealth(Math.min(max, actor.getHealth() + healAmt));
+                    actor.setHealth(Math.min(RuntimeInvocation.maxHp(actor), actor.getHealth() + lifestealHeal));
                 }, null);
             }
+        }
 
-            TriggerSink sink = this.eventSink;
-            if (res.critical() && snap.usesTrigger("crit") && sink != null) {
-                int critSlot = snap.slots().triggers().slotOf("crit");
+        int critSlot = snap.critTriggerSlot();
+        TriggerSink sink = this.eventSink;
+        if (critical && critSlot >= 0 && sink != null) {
+            if (!CoreEffect.IS_FOLIA || Bukkit.isOwnedByCurrentRegion(actor)) {
+                if (actor.isOnline()) {
+                    DamagePipeline.runWithOriginAtDepth(actorId, skillId, sourceTag, nextDepth, () -> {
+                        TriggerPayload critPayload = EventSubscriptionHub.borrowPayload(actor, "crit", target.getLocation());
+                        try {
+                            critPayload.primaryEntity = target;
+                            critPayload.eventDamage = totalToApply;
+                            sink.dispatchSlot(actor, critSlot, critPayload);
+                        } finally {
+                            EventSubscriptionHub.releasePayload(critPayload);
+                        }
+                    });
+                }
+            } else {
                 Location targetLoc = target.getLocation();
-                scheduler.runHereOrForEntity(actor, () -> {
+                scheduler.runForEntity(actor, () -> {
                     if (!actor.isOnline()) return;
                     DamagePipeline.runWithOriginAtDepth(actorId, skillId, sourceTag, nextDepth, () -> {
                         TriggerPayload critPayload = new TriggerPayload(actor, "crit", targetLoc);
@@ -451,11 +542,6 @@ public final class HostWeaveServices implements WeaveServices {
                     });
                 }, null);
             }
-        };
-        if (Bukkit.isOwnedByCurrentRegion(target)) {
-            apply.run();
-        } else {
-            target.getScheduler().execute(plugin, apply, null, 1L);
         }
     }
 
@@ -465,11 +551,6 @@ public final class HostWeaveServices implements WeaveServices {
         if (ts == null) return 0.0;
         double[] tStats = ts.statValues();
         return resistanceStatSlot < tStats.length ? tStats[resistanceStatSlot] : 0.0;
-    }
-
-    private static CompiledTag compileEntityTag(WeaveRegistrySnapshot snap, String rawTag) {
-        WeaveTag tag = WeaveTag.of(rawTag);
-        return new CompiledTag(tag, snap.slots().tags().slotOf(tag.value()), snap.runtimeRules().entityTagPrefix() + tag.value());
     }
 
     @Override
@@ -577,7 +658,7 @@ public final class HostWeaveServices implements WeaveServices {
             return s != null && s.tags().remove(compiled.tag());
         }
         String key = compiled.scoreboardKey();
-        if (Bukkit.isOwnedByCurrentRegion(target)) {
+        if (!com.aether.weave.engine.runtime.CoreEffect.IS_FOLIA || Bukkit.isOwnedByCurrentRegion(target)) {
             return target.removeScoreboardTag(key);
         }
         scheduler.runForEntity(target, () -> {
@@ -593,15 +674,17 @@ public final class HostWeaveServices implements WeaveServices {
             if (s == null) return false;
             return compiled.actorSlot() >= 0 ? s.tags().hasTagSlot(compiled.actorSlot()) : s.tags().hasTag(compiled.tag());
         }
-        WeaveTag query = compiled.tag();
-        String exactKey = compiled.scoreboardKey();
         Set<String> tags = target.getScoreboardTags();
+        if (tags.isEmpty()) return false;
+        String exactKey = compiled.scoreboardKey();
         if (tags.contains(exactKey)) return true;
-        WeaveRegistrySnapshot snap = snapshotSupplier.get();
-        String prefix = snap != null ? snap.runtimeRules().entityTagPrefix() : WeaveRegistrySnapshot.RuntimeRules.DEFAULTS.entityTagPrefix();
-        int prefixLen = prefix.length();
+        int exactLen = exactKey.length();
         for (String st : tags) {
-            if (st.startsWith(prefix) && WeaveTag.of(st.substring(prefixLen)).matches(query)) return true;
+            int stLen = st.length();
+            if (stLen >= exactLen && (stLen == exactLen || st.charAt(exactLen) == '.')
+                    && st.regionMatches(true, 0, exactKey, 0, exactLen)) {
+                return true;
+            }
         }
         return false;
     }
@@ -767,18 +850,17 @@ public final class HostWeaveServices implements WeaveServices {
         }
     }
 
+    public com.aether.action.ActionRegistry actionRegistry() { return actionRegistry; }
+
     @Override
-    public void executeActionLine(Player actor, String actionLine) {
-        if (actionLine == null || actionLine.isBlank()) return;
-        String resolved = actionLine;
-        if (CompiledPlaceholderTemplate.hasPotentialToken(actionLine)) {
-            ExternalPlaceholderBackend backend = AetherText.externalPlaceholderBackend();
-            if (backend != null && backend.isAvailable()) {
-                resolved = CompiledPlaceholderTemplate.compileCached(actionLine).evaluatePlain(backend, actor, actor);
-            }
-        }
+    public void executeAction(Player actor, Action action) {
+        action.execute(EvalContext.of(plugin, actor));
+    }
+
+    @Override
+    public void executeActionLine(Player actor, String resolved) {
         Action compiled = actionCache.get(resolved);
-        if (compiled != null) compiled.execute(EvalContext.of(plugin, actor));
+        if (compiled != null) executeAction(actor, compiled);
     }
 
     @Override
@@ -830,7 +912,7 @@ public final class HostWeaveServices implements WeaveServices {
         int hits = 0;
         if (targets.singleEntity != null) {
             LivingEntity target = targets.singleEntity;
-            if (Bukkit.isOwnedByCurrentRegion(target)) {
+            if (!com.aether.weave.engine.runtime.CoreEffect.IS_FOLIA || Bukkit.isOwnedByCurrentRegion(target)) {
                 if (action.test(target)) hits++;
             } else {
                 target.getScheduler().execute(plugin, () -> action.test(target), null, 1L);
@@ -838,7 +920,7 @@ public final class HostWeaveServices implements WeaveServices {
             }
         } else if (targets.entities != null) {
             for (LivingEntity target : targets.entities) {
-                if (Bukkit.isOwnedByCurrentRegion(target)) {
+                if (!com.aether.weave.engine.runtime.CoreEffect.IS_FOLIA || Bukkit.isOwnedByCurrentRegion(target)) {
                     if (action.test(target)) hits++;
                 } else {
                     target.getScheduler().execute(plugin, () -> action.test(target), null, 1L);
@@ -852,6 +934,7 @@ public final class HostWeaveServices implements WeaveServices {
     @Override
     @SuppressWarnings("unchecked")
     public @Nullable <T> T capabilityOrNull(Class<T> type) {
+        if (type == com.aether.action.ActionRegistry.class) return type.cast(actionRegistry);
         return (T) capabilities.get(type);
     }
 }

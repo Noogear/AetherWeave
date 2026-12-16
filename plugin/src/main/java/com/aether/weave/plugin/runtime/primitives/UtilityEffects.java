@@ -1,26 +1,29 @@
 package com.aether.weave.plugin.runtime.primitives;
 
+import com.aether.math.bound.BoundNumber;
+import com.aether.math.bound.UnitParser;
+import com.aether.runtime.stat.StatOperation;
 import com.aether.weave.api.WeaveKey;
-import com.aether.weave.api.model.StatOperation;
-import com.aether.weave.api.spi.BoundNumber;
 import com.aether.weave.api.spi.BoundValues.BoundText;
 import com.aether.weave.api.spi.BoundValues.BoundValue;
 import com.aether.weave.api.spi.BoundValues.CompiledTag;
 import com.aether.weave.api.spi.BoundValues.TargetSort;
 import com.aether.weave.api.spi.BoundValues.TeamFilter;
 import com.aether.weave.api.spi.ParamReader;
-import com.aether.weave.api.spi.PrimitiveMetadata;
+import com.aether.weave.api.spi.ParamKey;
+import com.aether.action.meta.ParamType;
+import com.aether.action.meta.RefKinds;
+import com.aether.weave.engine.runtime.CoreEffect;
 import com.aether.weave.api.spi.PrimitiveMetadata.Category;
-import com.aether.weave.api.spi.PrimitiveMetadata.ParamSchema;
 import com.aether.weave.api.spi.PrimitiveMetadata.StrandRegistry;
 import com.aether.weave.api.spi.StrandRuntime.CompileContext;
 import com.aether.weave.api.spi.StrandRuntime.CompiledEffect;
 import com.aether.weave.api.spi.StrandRuntime.EffectCompiler;
+import com.aether.weave.api.spi.StrandRuntime.VarScope;
 import com.aether.weave.api.spi.WeaveCapabilities.BloodGlobeCapability;
 import com.aether.weave.api.spi.WeaveCapabilities.CorpsePoolCapability;
 import com.aether.weave.api.spi.WeaveCapabilities.PrivateVisualCapability;
 import com.aether.weave.api.spi.WeaveCapabilities.SnareTrapCapability;
-import com.aether.weave.engine.compile.UnitParser;
 import com.aether.weave.plugin.runtime.RuntimeInvocation;
 import com.aether.weave.plugin.ui.WeaveTextHelper;
 import io.papermc.paper.registry.RegistryAccess;
@@ -104,34 +107,41 @@ public final class UtilityEffects {
             EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET
     };
 
+    private static final ParamKey<String> POTION_TYPE = ParamKey.potion("type");
+    private static final ParamKey<BoundNumber<VarScope>> POTION_AMP = ParamKey.formula("amplifier", 0);
+    private static final ParamKey<BoundNumber<VarScope>> POTION_DURATION = ParamKey.ticks("duration", 60);
+    private static final ParamKey<BoundNumber<VarScope>> POTION_SCALE = ParamKey.formula("duration_multiplier", 1, 0.1, 10).advanced();
+
     private UtilityEffects() {}
 
     public static void registerAll(StrandRegistry reg) {
-        bind(reg, "tag", "Add or remove hierarchical tags on target entities", (node, cctx) -> {
+        reg.effect("tag").describe("Add or remove hierarchical tags on target entities")
+                .params(ParamKey.raw("value", ParamType.STRING)).shorthand("value")
+                .bind((node, cctx) -> {
             String raw = String.valueOf(node.params().getOrDefault("value", "")).trim();
             if (raw.isEmpty()) return CompiledEffect.NOOP;
             boolean remove = raw.startsWith("-");
             String body = (remove || raw.startsWith("+")) ? raw.substring(1).trim() : raw;
             String[] parts = body.split("\\s+");
             CompiledTag compiled = cctx.tag(parts[0]);
-            BoundNumber durNum = parts.length >= 2 ? cctx.durationTicks(parts[1], 100L) : BoundNumber.ZERO;
+            BoundNumber<VarScope> durNum = parts.length >= 2 ? cctx.durationTicks(parts[1], 100L) : BoundNumber.zero();
             String source = cctx.skillId() != null ? cctx.skillId().asString() : "weave";
-            return (ctx, targets) -> {
-                long dur = remove ? 0L : durNum.evalTicks(ctx.vars(), 0L);
-                return ctx.services().forEachEntity(targets, le -> {
-                    if (remove) ctx.services().removeEntityTag(le, compiled);
-                    else ctx.services().applyEntityTag(le, compiled, dur, source);
-                    return true;
-                });
-            };
+            return new CoreEffect.Tag(compiled, remove, durNum, source);
         });
 
         EffectCompiler potionCompiler = (node, cctx) -> compilePotion(node.params(), cctx);
-        bind(reg, "potion", "Apply Minecraft potion effect (or alias from runtime.status-aliases)", potionCompiler);
-        bind(reg, "status", "Apply semantic status effect mapped via runtime.status-aliases", potionCompiler);
+        reg.effect("potion").describe("Apply Minecraft potion effect (or alias from runtime.status-aliases)")
+                .params(ParamKey.string("value", ""), POTION_TYPE, POTION_AMP, POTION_DURATION, POTION_SCALE).shorthand("value")
+                .bind(potionCompiler);
+        reg.effect("status").describe("Apply semantic status effect mapped via runtime.status-aliases")
+                .params(ParamKey.string("value", ""), POTION_TYPE, POTION_AMP, POTION_DURATION, POTION_SCALE).shorthand("value")
+                .bind(potionCompiler);
 
-        bind(reg, "extend_potions", "Scale duration of active finite potion effects", (node, cctx) -> {
-            BoundNumber bMult = cctx.number(node.params().getOrDefault("multiplier", node.params().get("value")), 1.25);
+        var extendPotionsMultiplier = ParamKey.formula("multiplier", 1.25).alias("value");
+        reg.effect("extend_potions").describe("Scale duration of active finite potion effects")
+                .params(extendPotionsMultiplier).shorthand("multiplier")
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bMult = extendPotionsMultiplier.read(node.params(), cctx);
             return (ctx, targets) -> {
                 double mult = bMult.eval(ctx.vars());
                 return ctx.services().forEachEntity(targets, le -> {
@@ -148,19 +158,23 @@ public final class UtilityEffects {
             };
         });
 
-        bind(reg, "cleanse_debuffs", "Remove active HARMFUL potion effects using Paper MobEffect categories", (_, _) ->
+        reg.effect("cleanse_debuffs").describe("Remove active HARMFUL potion effects using Paper MobEffect categories")
+                .bind((_, _) ->
                 (ctx, targets) -> ctx.services().forEachEntity(targets, le -> {
-                    int removed = 0;
-                    for (PotionEffect pe : new ArrayList<>(le.getActivePotionEffects())) {
+                    ArrayList<PotionEffectType> harmful = null;
+                    for (PotionEffect pe : le.getActivePotionEffects()) {
                         if (pe.getType().getEffectCategory() == PotionEffectType.Category.HARMFUL) {
-                            le.removePotionEffect(pe.getType());
-                            removed++;
+                            if (harmful == null) harmful = new ArrayList<>();
+                            harmful.add(pe.getType());
                         }
                     }
-                    return removed > 0;
+                    if (harmful == null) return false;
+                    for (var type : harmful) le.removePotionEffect(type);
+                    return true;
                 }));
 
-        bind(reg, "cleanse_curses", "Strip curse enchantments from main-hand item", (_, _) -> (ctx, _) -> {
+        reg.effect("cleanse_curses").describe("Strip curse enchantments from main-hand item")
+                .bind((_, _) -> (ctx, _) -> {
             ItemStack hand = ctx.actor().getInventory().getItemInMainHand();
             if (hand.getType().isAir() || hand.getEnchantments().isEmpty()) return 0;
             var curseTag = RegistryAccess.registryAccess()
@@ -176,7 +190,9 @@ public final class UtilityEffects {
             return removed;
         });
 
-        bind(reg, "open_station", "Open a permitted non-storage vanilla workstation", (node, cctx) -> {
+        reg.effect("open_station").describe("Open a permitted non-storage vanilla workstation")
+                .params(ParamKey.raw("value", ParamType.STRING)).shorthand("value")
+                .bind((node, cctx) -> {
             String key = UnitParser.normalizeVarName(String.valueOf(node.params().getOrDefault("value", "anvil")));
             WorkstationType station = WorkstationType.tryParse(key);
             if (station == null || !cctx.allowedStations().contains(station.canonicalKey)) return CompiledEffect.NOOP;
@@ -186,8 +202,11 @@ public final class UtilityEffects {
             };
         });
 
-        bind(reg, "packet_glow", "Send private packet glow highlight for target blocks and entities", (node, cctx) -> {
-            BoundNumber bDur = cctx.durationTicks(node.params().getOrDefault("duration", node.params().get("value")), 100L);
+        var packetGlowDuration = ParamKey.ticks("duration", 100L).alias("value");
+        reg.effect("packet_glow").describe("Send private packet glow highlight for target blocks and entities")
+                .params(packetGlowDuration).shorthand("duration")
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bDur = packetGlowDuration.read(node.params(), cctx);
             return (ctx, targets) -> ctx.services().capability(PrivateVisualCapability.class).map(vis -> {
                 long dur = bDur.evalTicks(ctx.vars(), 20L);
                 int shown = 0;
@@ -204,11 +223,16 @@ public final class UtilityEffects {
             }).orElse(0);
         });
 
-        bind(reg, "scan_blocks_glow", "Scan spherical volume for matching blocks and glow privately", (node, cctx) -> {
+        var scanBlocksGlowRadius = ParamKey.formula("radius", 10.0);
+        var scanBlocksGlowMax = ParamKey.formula("max", 24.0);
+        var scanBlocksGlowDuration = ParamKey.ticks("duration", 120L);
+        reg.effect("scan_blocks_glow").describe("Scan spherical volume for matching blocks and glow privately")
+                .params(scanBlocksGlowRadius, scanBlocksGlowMax, scanBlocksGlowDuration, ParamKey.raw("filter", ParamType.BLOCK_SPEC)).shorthand("filter")
+                .bind((node, cctx) -> {
             Map<String, Object> p = node.params();
-            BoundNumber bRad = cctx.number(p.get("radius"), 10.0);
-            BoundNumber bMax = cctx.number(p.get("max"), 24.0);
-            BoundNumber bDur = cctx.durationTicks(p.get("duration"), 120L);
+            BoundNumber<VarScope> bRad = scanBlocksGlowRadius.read(node.params(), cctx);
+            BoundNumber<VarScope> bMax = scanBlocksGlowMax.read(node.params(), cctx);
+            BoundNumber<VarScope> bDur = scanBlocksGlowDuration.read(node.params(), cctx);
             Predicate<Material> filter = cctx.blockMatcher(String.valueOf(p.getOrDefault("filter", p.getOrDefault("value", "#ores"))));
             return (ctx, _) -> ctx.services().capability(PrivateVisualCapability.class).map(vis -> {
                 int r = bRad.evalInt(ctx.vars(), 2, 18);
@@ -242,11 +266,13 @@ public final class UtilityEffects {
             }).orElse(0);
         });
 
-        bind(reg, "locate_structure", "Asynchronously locate nearest structure type and display private cue", (node, cctx) -> {
+        reg.effect("locate_structure").describe("Asynchronously locate nearest structure type and display private cue")
+                .params(ParamKey.raw("structure", ParamType.STRING), ParamKey.raw("radius", ParamType.FORMULA)).shorthand("structure")
+                .bind((node, cctx) -> {
             Map<String, Object> p = node.params();
             String rawType = String.valueOf(p.getOrDefault("structure", p.getOrDefault("value", "village"))).toLowerCase(Locale.ROOT);
             int maxLocate = Math.max(16, cctx.locateStructureMaxRadius());
-            BoundNumber bRad = cctx.number(p.get("radius"), maxLocate).clamped(16.0, maxLocate);
+            BoundNumber<VarScope> bRad = cctx.number(p.get("radius"), maxLocate).clamped(16.0, maxLocate);
             StructureType resolved = null;
             if (Bukkit.getServer() != null) {
                 var regSt = RegistryAccess.registryAccess().getRegistry(RegistryKey.STRUCTURE_TYPE);
@@ -291,12 +317,18 @@ public final class UtilityEffects {
             };
         });
 
-        bind(reg, "spread_tag", "Propagate a hierarchical tag to nearby enemy entities", (node, cctx) -> {
+        var spreadTagTag = ParamKey.string("tag", "state.plague").alias("value");
+        var spreadTagRadius = ParamKey.formula("radius", 5.0, 1.0, 12.0);
+        var spreadTagMax = ParamKey.formula("max", 8.0, 1.0, 24.0);
+        var spreadTagDuration = ParamKey.ticks("duration", 100L);
+        reg.effect("spread_tag").describe("Propagate a hierarchical tag to nearby enemy entities")
+                .params(spreadTagTag, spreadTagRadius, spreadTagMax, spreadTagDuration).shorthand("tag")
+                .bind((node, cctx) -> {
             ParamReader pr = cctx.params(node.params());
-            CompiledTag compiled = pr.tag(pr.str("tag", "value", "state.plague"));
-            BoundNumber bRad = pr.num("radius", 5.0).clamped(1.0, 12.0);
-            BoundNumber bMax = pr.num("max", 8.0).clamped(1.0, 24.0);
-            BoundNumber bDur = pr.ticks("duration", 100L);
+            CompiledTag compiled = pr.tag(spreadTagTag.read(node.params(), cctx));
+            BoundNumber<VarScope> bRad = spreadTagRadius.read(node.params(), cctx);
+            BoundNumber<VarScope> bMax = spreadTagMax.read(node.params(), cctx);
+            BoundNumber<VarScope> bDur = spreadTagDuration.read(node.params(), cctx);
             return (ctx, _) -> {
                 Location center = ctx.primaryEntity() != null ? ctx.primaryEntity().getLocation()
                         : (ctx.origin() != null ? ctx.origin() : ctx.actor().getLocation());
@@ -314,8 +346,11 @@ public final class UtilityEffects {
             };
         });
 
-        bind(reg, "record_corpse", "Store spatial corpse marker for necromancy skills", (node, cctx) -> {
-            BoundNumber bTtl = cctx.durationMillis(node.params().getOrDefault("duration", node.params().get("value")), 15_000L);
+        var recordCorpseDuration = ParamKey.millis("duration", 15_000L).alias("value");
+        reg.effect("record_corpse").describe("Store spatial corpse marker for necromancy skills")
+                .params(recordCorpseDuration).shorthand("duration")
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bTtl = recordCorpseDuration.read(node.params(), cctx);
             return (ctx, _) -> ctx.services().capability(CorpsePoolCapability.class).map(pool -> {
                 Location loc = ctx.primaryEntity() != null ? ctx.primaryEntity().getLocation()
                         : (ctx.origin() != null ? ctx.origin() : ctx.actor().getLocation());
@@ -325,10 +360,13 @@ public final class UtilityEffects {
             }).orElse(0);
         });
 
-        bind(reg, "spawn_blood_globe", "Spawn healing ItemDisplay pickup globe", (node, cctx) -> {
-            Map<String, Object> p = node.params();
-            BoundNumber bHeal = cctx.number(p.getOrDefault("heal", p.get("value")), 4.0);
-            BoundNumber bDur = cctx.durationTicks(p.get("duration"), 160L);
+        var spawnBloodGlobeHeal = ParamKey.formula("heal", 4.0).alias("value");
+        var spawnBloodGlobeDuration = ParamKey.ticks("duration", 160L);
+        reg.effect("spawn_blood_globe").describe("Spawn healing ItemDisplay pickup globe")
+                .params(spawnBloodGlobeHeal, spawnBloodGlobeDuration).shorthand("heal")
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bHeal = spawnBloodGlobeHeal.read(node.params(), cctx);
+            BoundNumber<VarScope> bDur = spawnBloodGlobeDuration.read(node.params(), cctx);
             return (ctx, _) -> ctx.services().capability(BloodGlobeCapability.class).map(globes -> {
                 Location loc = ctx.primaryEntity() != null ? ctx.primaryEntity().getLocation()
                         : (ctx.origin() != null ? ctx.origin() : ctx.actor().getLocation());
@@ -337,12 +375,17 @@ public final class UtilityEffects {
             }).orElse(0);
         });
 
-        bind(reg, "place_snare", "Place bounded TTL ground snare trap at actor location", (node, cctx) -> {
-            Map<String, Object> p = node.params();
-            BoundNumber bRad = cctx.number(p.get("radius"), 1.8);
-            BoundNumber bDmg = cctx.number(p.get("damage"), 5.0);
-            BoundNumber bRoot = cctx.durationTicks(p.get("root"), 60L);
-            BoundNumber bTtl = cctx.durationMillis(p.get("duration"), 25_000L);
+        var placeSnareRadius = ParamKey.formula("radius", 1.8);
+        var placeSnareDamage = ParamKey.formula("damage", 5.0);
+        var placeSnareRoot = ParamKey.ticks("root", 60L);
+        var placeSnareDuration = ParamKey.millis("duration", 25_000L);
+        reg.effect("place_snare").describe("Place bounded TTL ground snare trap at actor location")
+                .params(placeSnareRadius, placeSnareDamage, placeSnareRoot, placeSnareDuration)
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bRad = placeSnareRadius.read(node.params(), cctx);
+            BoundNumber<VarScope> bDmg = placeSnareDamage.read(node.params(), cctx);
+            BoundNumber<VarScope> bRoot = placeSnareRoot.read(node.params(), cctx);
+            BoundNumber<VarScope> bTtl = placeSnareDuration.read(node.params(), cctx);
             return (ctx, _) -> ctx.services().capability(SnareTrapCapability.class).map(traps -> {
                 Location loc = ctx.actor().getLocation();
                 traps.place(ctx.actor().getUniqueId(), loc, bRad.evalClamped(ctx.vars(), 0.8, 4.0),
@@ -352,8 +395,11 @@ public final class UtilityEffects {
             }).orElse(0);
         });
 
-        bind(reg, "repair_inventory", "Restore durability on damaged inventory items", (node, cctx) -> {
-            BoundNumber bAmt = cctx.number(node.params().getOrDefault("amount", node.params().get("value")), 4.0);
+        var repairInventoryAmount = ParamKey.formula("amount", 4.0).alias("value");
+        reg.effect("repair_inventory").describe("Restore durability on damaged inventory items")
+                .params(repairInventoryAmount).shorthand("amount")
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bAmt = repairInventoryAmount.read(node.params(), cctx);
             return (ctx, _) -> {
                 int amt = bAmt.evalInt(ctx.vars(), 1, 10000);
                 int repaired = 0;
@@ -369,9 +415,12 @@ public final class UtilityEffects {
             };
         });
 
-        bind(reg, "share_xp_all", "Distribute XP evenly across eligible gameplay disciplines", (node, cctx) -> {
+        var shareXpAllAmount = ParamKey.formula("amount", 0.0).alias("value");
+        reg.effect("share_xp_all").describe("Distribute XP evenly across eligible gameplay disciplines")
+                .params(shareXpAllAmount).shorthand("amount")
+                .bind((node, cctx) -> {
             boolean explicit = node.params().containsKey("amount") || node.params().containsKey("value");
-            BoundNumber bAmt = explicit ? cctx.number(node.params().getOrDefault("amount", node.params().get("value")), 0.0) : null;
+            BoundNumber<VarScope> bAmt = explicit ? shareXpAllAmount.read(node.params(), cctx) : null;
             return (ctx, _) -> {
                 double xp = bAmt != null ? bAmt.eval(ctx.vars()) : ctx.expAmount() * 0.5;
                 if (xp <= 0.01) return 0;
@@ -380,15 +429,19 @@ public final class UtilityEffects {
             };
         });
 
-        bind(reg, "preserve_exp", "Keep player experience level on death", (_, _) -> (ctx, _) -> {
+        reg.effect("preserve_exp").describe("Keep player experience level on death")
+                .bind((_, _) -> (ctx, _) -> {
             ctx.setPreserveExp(true);
             return 1;
         });
 
-        bind(reg, "feed", "Restore player hunger and saturation", (node, cctx) -> {
-            Map<String, Object> p = node.params();
-            BoundNumber bFood = cctx.number(p.getOrDefault("food", p.get("value")), 2.0);
-            BoundNumber bSat = cctx.number(p.get("saturation"), 1.0);
+        var feedFood = ParamKey.formula("food", 2.0).alias("value");
+        var feedSaturation = ParamKey.formula("saturation", 1.0);
+        reg.effect("feed").describe("Restore player hunger and saturation")
+                .params(feedFood, feedSaturation).shorthand("food")
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bFood = feedFood.read(node.params(), cctx);
+            BoundNumber<VarScope> bSat = feedSaturation.read(node.params(), cctx);
             return (ctx, _) -> {
                 Player actor = ctx.actor();
                 int nextFood = Math.min(20, Math.max(0, actor.getFoodLevel() + (int) Math.round(bFood.eval(ctx.vars()))));
@@ -398,34 +451,37 @@ public final class UtilityEffects {
             };
         });
 
-        reg.registerEffect(new PrimitiveMetadata("roll_loot", Category.EFFECT, "Roll a data-driven loot pool from loot/*.yml",
-                Map.of("pool", ParamSchema.of("string", "Loot pool key (e.g. gathering:mining_bonus)", true),
-                        "direct", ParamSchema.of("boolean", "Insert rolled items directly into actor inventory", false),
-                        "exclude-players", ParamSchema.of("boolean", "Skip when primary target is absent or a player", false),
-                        "exclude-passive", ParamSchema.of("boolean", "Skip when primary target is absent or a passive/tamed mob", false)), true),
-                (node, cctx) -> {
-                    ParamReader pr = cctx.params(node.params());
-                    String defaultNs = cctx.disciplineKey() != null ? cctx.disciplineKey() : WeaveKey.DEFAULT_NAMESPACE;
-                    BoundValue<WeaveKey> poolVal = pr.value("pool", "value", null, s -> WeaveKey.tryParse(s, defaultNs));
-                    if (poolVal.isConstant() && poolVal.constantValue() == null) return CompiledEffect.NOOP;
-                    boolean forceDirect = pr.bool("direct", false);
-                    boolean excludePlayers = pr.bool("exclude-players", false);
-                    boolean excludePassive = pr.bool("exclude-passive", false);
-                    return (ctx, _) -> {
-                        if (excludePlayers && (ctx.primaryEntity() == null || ctx.primaryEntity() instanceof Player)) return 0;
-                        if (excludePassive && (ctx.primaryEntity() == null || ctx.services().isPassiveEntity(ctx.primaryEntity()))) return 0;
-                        WeaveKey poolKey = poolVal.resolve(ctx);
-                        if (poolKey == null) return 0;
-                        Location dropLoc = ctx.eventBlock() != null ? ctx.eventBlock().getLocation().add(0.5, 0.5, 0.5)
-                                : (ctx.primaryEntity() != null ? ctx.primaryEntity().getLocation() : ctx.actor().getLocation());
-                        return ctx.services().rollLootPool(poolKey, ctx.activeLevel(), ctx.actor(), dropLoc, forceDirect || ctx.dropToInventory());
-                    };
-                });
+        var rollLootDirect = ParamKey.bool("direct", false);
+        var rollLootExcludePlayers = ParamKey.bool("exclude-players", false).advanced();
+        var rollLootExcludePassive = ParamKey.bool("exclude-passive", false).advanced();
+        var lootPoolKey = ParamKey.lootPool("pool").alias("value").required();
+        reg.effect("roll_loot").describe("Roll a data-driven loot pool from loot/*.yml")
+                .params(rollLootDirect, rollLootExcludePlayers, rollLootExcludePassive, lootPoolKey).shorthand("pool")
+                .bind((node, cctx) -> {
+            BoundValue<WeaveKey> poolVal = lootPoolKey.read(node.params(), cctx);
+            if (poolVal.isConstant() && poolVal.constantValue() == null) return CompiledEffect.NOOP;
+            boolean forceDirect = rollLootDirect.read(node.params(), cctx);
+            boolean excludePlayers = rollLootExcludePlayers.read(node.params(), cctx);
+            boolean excludePassive = rollLootExcludePassive.read(node.params(), cctx);
+            return (ctx, _) -> {
+                if (excludePlayers && (ctx.primaryEntity() == null || ctx.primaryEntity() instanceof Player)) return 0;
+                if (excludePassive && (ctx.primaryEntity() == null || ctx.services().isPassiveEntity(ctx.primaryEntity()))) return 0;
+                WeaveKey poolKey = poolVal.resolve(ctx);
+                if (poolKey == null) return 0;
+                Location dropLoc = ctx.eventBlock() != null ? ctx.eventBlock().getLocation().add(0.5, 0.5, 0.5)
+                        : (ctx.primaryEntity() != null ? ctx.primaryEntity().getLocation() : ctx.actor().getLocation());
+                return ctx.services().rollLootPool(poolKey, ctx.activeLevel(), ctx.actor(), dropLoc, forceDirect || ctx.dropToInventory());
+            };
 
-        bind(reg, "inc_counter", "Increment a skill milestone counter", (node, cctx) -> {
+        });
+
+        var incCounterAmount = ParamKey.formula("amount", 1.0);
+        reg.effect("inc_counter").describe("Increment a skill milestone counter")
+                .params(incCounterAmount, ParamKey.raw("key", ParamType.STRING)).shorthand("key")
+                .bind((node, cctx) -> {
             Map<String, Object> p = node.params();
             String counter = String.valueOf(p.getOrDefault("key", p.getOrDefault("value", "count")));
-            BoundNumber bDelta = cctx.number(p.get("amount"), 1.0);
+            BoundNumber<VarScope> bDelta = incCounterAmount.read(node.params(), cctx);
             WeaveKey skillId = cctx.skillId();
             if (skillId == null) return CompiledEffect.NOOP;
             return (ctx, _) -> {
@@ -434,7 +490,9 @@ public final class UtilityEffects {
             };
         });
 
-        bind(reg, "grant_milestone", "Unlock an event-type skill milestone", (node, cctx) -> {
+        reg.effect("grant_milestone").describe("Unlock an event-type skill milestone")
+                .params(ParamKey.raw("id", ParamType.STRING)).shorthand("id")
+                .bind((node, cctx) -> {
             String mid = String.valueOf(node.params().getOrDefault("id", node.params().getOrDefault("value", "")));
             WeaveKey skillId = cctx.skillId();
             if (skillId == null || mid.isBlank()) return CompiledEffect.NOOP;
@@ -444,9 +502,12 @@ public final class UtilityEffects {
             };
         });
 
-        bind(reg, "grant_xp", "Award discipline XP to actor", (node, cctx) -> {
+        var grantXpAmount = ParamKey.formula("amount", 0.0).alias("value");
+        reg.effect("grant_xp").describe("Award discipline XP to actor")
+                .params(grantXpAmount, ParamKey.ref("discipline", RefKinds.WEAVE_DISCIPLINE)).shorthand("amount")
+                .bind((node, cctx) -> {
             Map<String, Object> p = node.params();
-            BoundNumber bXp = cctx.number(p.getOrDefault("amount", p.get("value")), 0.0);
+            BoundNumber<VarScope> bXp = grantXpAmount.read(node.params(), cctx);
             WeaveKey explicitDisc = p.containsKey("discipline")
                     ? WeaveKey.parse(p.get("discipline").toString(), WeaveKey.DEFAULT_NAMESPACE)
                     : (cctx.disciplineKey() != null ? WeaveKey.of(WeaveKey.DEFAULT_NAMESPACE, cctx.disciplineKey()) : null);
@@ -459,12 +520,16 @@ public final class UtilityEffects {
             };
         });
 
-        bind(reg, "hud_timer", "Display a localized ActionBar countdown overlay", (node, cctx) -> {
+        var hudTimerDuration = ParamKey.millis("duration", 3000L);
+        var hudTimerLabel = ParamKey.text("label", "");
+        reg.effect("hud_timer").describe("Display a localized ActionBar countdown overlay")
+                .params(hudTimerDuration, hudTimerLabel, ParamKey.raw("id", ParamType.STRING))
+                .bind((node, cctx) -> {
             ParamReader pr = cctx.params(node.params());
             String fallbackId = cctx.skillId() != null ? cctx.skillId().key() : "timer";
             String channel = "timer:" + pr.str("id", fallbackId);
-            BoundNumber bMs = pr.millis("duration", 3000L);
-            BoundText customLabel = pr.has("label") ? pr.text("label", "") : null;
+            BoundNumber<VarScope> bMs = hudTimerDuration.read(node.params(), cctx);
+            BoundText customLabel = pr.has("label") ? hudTimerLabel.read(node.params(), cctx) : null;
             return (ctx, _) -> {
                 long ms = bMs.evalMillis(ctx.vars(), 100L);
                 String label = customLabel != null ? customLabel.evalPlain(ctx) : (ctx.skillDisplayName() != null ? ctx.skillDisplayName() : fallbackId);
@@ -474,7 +539,9 @@ public final class UtilityEffects {
             };
         });
 
-        bind(reg, "clear_hud", "Clear an active ActionBar timer overlay", (node, cctx) -> {
+        reg.effect("clear_hud").describe("Clear an active ActionBar timer overlay")
+                .params(ParamKey.raw("id", ParamType.STRING)).shorthand("id")
+                .bind((node, cctx) -> {
             String fallbackId = cctx.skillId() != null ? cctx.skillId().key() : "timer";
             String channel = "timer:" + node.params().getOrDefault("id", node.params().getOrDefault("value", fallbackId));
             return (ctx, _) -> {
@@ -483,54 +550,53 @@ public final class UtilityEffects {
             };
         });
 
-        bind(reg, "action", "Execute an AetherLib action script line", (node, cctx) -> {
-            BoundText line = cctx.params(node.params()).text("value", "");
-            if (line.isStatic() && line.raw().isBlank()) return CompiledEffect.NOOP;
-            return (ctx, _) -> {
-                String resolved = line.evalPlain(ctx).trim();
-                if (resolved.isEmpty()) return 0;
-                ctx.services().executeActionLine(ctx.actor(), resolved);
-                return 1;
-            };
+        var actionLine = ParamKey.actionLine("value");
+        reg.effect("action").describe("Execute an AetherLib action script line")
+                .params(actionLine).shorthand("value")
+                .bind((node, cctx) -> {
+            return actionLine.read(node.params(), cctx);
         });
 
-        bind(reg, "stat", "Apply a timed custom AetherWeave stat modifier", (node, cctx) -> {
+        var statAdd = ParamKey.formula("add", 0.0);
+        var statAddPercent = ParamKey.formula("add-percent", 0.0).alias("percent");
+        var statMultiply = ParamKey.formula("multiply", 0.0);
+        var statDuration = ParamKey.ticks("duration", 60L);
+        var statId = ParamKey.stat("id");
+        reg.effect("stat").describe("Apply a timed custom AetherWeave stat modifier")
+                .params(statAdd, statAddPercent, statMultiply, statDuration, statId)
+                .bind((node, cctx) -> {
             ParamReader pr = cctx.params(node.params());
-            String sid = pr.str("id", "");
-            int slot = cctx.statSlot(sid);
+            int slot = statId.read(node.params(), cctx);
             if (slot < 0) return CompiledEffect.NOOP;
             StatOperation op;
-            BoundNumber bAmt;
+            BoundNumber<VarScope> bAmt;
             if (pr.has("add")) {
                 op = StatOperation.ADD_FLAT;
-                bAmt = pr.num("add", 0.0);
+                bAmt = statAdd.read(node.params(), cctx);
             } else if (pr.has("add-percent") || pr.has("percent")) {
                 op = StatOperation.ADD_PERCENT;
-                bAmt = pr.num("add-percent", "percent", 0.0);
+                bAmt = statAddPercent.read(node.params(), cctx);
             } else if (pr.has("multiply")) {
                 op = StatOperation.MULTIPLY_FINAL;
-                bAmt = pr.num("multiply", 0.0);
+                bAmt = statMultiply.read(node.params(), cctx);
             } else {
                 return CompiledEffect.NOOP;
             }
-            BoundNumber bDur = pr.ticks("duration", 60L);
+            BoundNumber<VarScope> bDur = statDuration.read(node.params(), cctx);
             String sourceId = (cctx.skillId() != null ? cctx.skillId().asString() : "weave")
                     + ":" + (cctx.behaviorId() != null ? cctx.behaviorId() : "stat")
                     + ":" + node.id();
-            return (ctx, _) -> {
-                long dur = bDur.evalTicks(ctx.vars(), 1L);
-                double val = bAmt.eval(ctx.vars());
-                if (dur <= 0L || Math.abs(val) <= 1e-9) return 0;
-                ctx.services().applyTimedStat(ctx.actor(), sourceId, slot, op, val, dur);
-                return 1;
-            };
+            return new CoreEffect.Stat(slot, sourceId, op, bAmt, bDur);
         });
 
-        bind(reg, "pause_resource_regen", "Pause natural regeneration of a resource slot for a duration", (node, cctx) -> {
-            ParamReader pr = cctx.params(node.params());
-            int resSlot = cctx.resourceSlot(pr.str("resource", "mana"));
+        var pauseResourceRegenDuration = ParamKey.millis("duration", 1500L).alias("value");
+        var resourceKey = ParamKey.resource("resource", "mana");
+        reg.effect("pause_resource_regen").describe("Pause natural regeneration of a resource slot for a duration")
+                .params(pauseResourceRegenDuration, resourceKey).shorthand("duration")
+                .bind((node, cctx) -> {
+            int resSlot = resourceKey.read(node.params(), cctx);
             if (resSlot < 0) return CompiledEffect.NOOP;
-            BoundNumber bMs = pr.millis("duration", "value", 1500L);
+            BoundNumber<VarScope> bMs = pauseResourceRegenDuration.read(node.params(), cctx);
             return (ctx, _) -> {
                 long ms = bMs.evalMillis(ctx.vars(), 0L);
                 if (ms <= 0L) return 0;
@@ -539,10 +605,13 @@ public final class UtilityEffects {
             };
         });
 
-        bind(reg, "retrieve_arrow", "Retrieve an embedded pickup-allowed arrow back to shooter inventory (Folia-safe)", (node, cctx) -> {
-            ParamReader pr = cctx.params(node.params());
-            BoundNumber bDelay = pr.ticks("delay", 60L).clamped(1.0, 20.0 * 30.0);
-            BoundNumber bMaxDist = pr.num("max-distance", 32.0).clamped(1.0, 128.0);
+        var retrieveArrowDelay = ParamKey.ticks("delay", 60L);
+        var retrieveArrowMaxDistance = ParamKey.formula("max-distance", 32.0, 1.0, 128.0);
+        reg.effect("retrieve_arrow").describe("Retrieve an embedded pickup-allowed arrow back to shooter inventory (Folia-safe)")
+                .params(retrieveArrowDelay, retrieveArrowMaxDistance)
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bDelay = retrieveArrowDelay.read(node.params(), cctx).clamped(1.0, 20.0 * 30.0);
+            BoundNumber<VarScope> bMaxDist = retrieveArrowMaxDistance.read(node.params(), cctx);
             return (ctx, _) -> {
                 if (!(ctx.rawEvent() instanceof ProjectileHitEvent phe)) return 0;
                 if (!(phe.getEntity() instanceof AbstractArrow arrow)) return 0;
@@ -576,8 +645,11 @@ public final class UtilityEffects {
             };
         });
 
-        bind(reg, "repair_mending", "Restore durability on a random damaged equipped item carrying Mending", (node, cctx) -> {
-            BoundNumber bAmt = cctx.number(node.params().getOrDefault("amount", node.params().get("value")), 1.0);
+        var repairMendingAmount = ParamKey.formula("amount", 1.0).alias("value");
+        reg.effect("repair_mending").describe("Restore durability on a random damaged equipped item carrying Mending")
+                .params(repairMendingAmount).shorthand("amount")
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bAmt = repairMendingAmount.read(node.params(), cctx);
             return (ctx, _) -> {
                 int amt = bAmt.evalInt(ctx.vars(), 1, 10_000);
                 var inv = ctx.actor().getInventory();
@@ -605,8 +677,11 @@ public final class UtilityEffects {
             };
         });
 
-        bind(reg, "give_exp", "Grant positive integer vanilla experience points to actor", (node, cctx) -> {
-            BoundNumber bAmt = cctx.number(node.params().getOrDefault("amount", node.params().get("value")), 1.0);
+        var giveExpAmount = ParamKey.formula("amount", 1.0).alias("value");
+        reg.effect("give_exp").describe("Grant positive integer vanilla experience points to actor")
+                .params(giveExpAmount).shorthand("amount")
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bAmt = giveExpAmount.read(node.params(), cctx);
             return (ctx, _) -> {
                 int amt = bAmt.evalInt(ctx.vars(), 0, 100_000);
                 if (amt <= 0) return 0;
@@ -615,10 +690,13 @@ public final class UtilityEffects {
             };
         });
 
-        bind(reg, "scale_hook_velocity", "Amplify fishing-rod entity reel velocity on the next tick with speed cap", (node, cctx) -> {
-            ParamReader pr = cctx.params(node.params());
-            BoundNumber bMult = pr.num("multiplier", "value", 1.2).clamped(0.1, 5.0);
-            BoundNumber bMaxSpeed = pr.num("max-speed", 2.4).clamped(0.5, 4.0);
+        var scaleHookVelocityMultiplier = ParamKey.formula("multiplier", 1.2, 0.1, 5.0).alias("value");
+        var scaleHookVelocityMaxSpeed = ParamKey.formula("max-speed", 2.4, 0.5, 4.0).advanced();
+        reg.effect("scale_hook_velocity").describe("Amplify fishing-rod entity reel velocity on the next tick with speed cap")
+                .params(scaleHookVelocityMultiplier, scaleHookVelocityMaxSpeed).shorthand("multiplier")
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bMult = scaleHookVelocityMultiplier.read(node.params(), cctx);
+            BoundNumber<VarScope> bMaxSpeed = scaleHookVelocityMaxSpeed.read(node.params(), cctx);
             return (ctx, _) -> {
                 Entity caught = (ctx.rawEvent() instanceof PlayerFishEvent pfe && pfe.getCaught() != null)
                         ? pfe.getCaught() : ctx.primaryEntity();
@@ -639,10 +717,13 @@ public final class UtilityEffects {
             };
         });
 
-        bind(reg, "scale_cloud_duration", "Scale lingering AreaEffectCloud duration and per-use decay", (node, cctx) -> {
-            ParamReader pr = cctx.params(node.params());
-            BoundNumber bDurMult = pr.num("duration-mult", "value", 1.0).clamped(0.1, 5.0);
-            BoundNumber bOnUseMult = pr.num("on-use-mult", 1.0).clamped(0.0, 5.0);
+        var scaleCloudDurationDurationMult = ParamKey.formula("duration-mult", 1.0, 0.1, 5.0).alias("value");
+        var scaleCloudDurationOnUseMult = ParamKey.formula("on-use-mult", 1.0, 0.0, 5.0);
+        reg.effect("scale_cloud_duration").describe("Scale lingering AreaEffectCloud duration and per-use decay")
+                .params(scaleCloudDurationDurationMult, scaleCloudDurationOnUseMult).shorthand("duration-mult")
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bDurMult = scaleCloudDurationDurationMult.read(node.params(), cctx);
+            BoundNumber<VarScope> bOnUseMult = scaleCloudDurationOnUseMult.read(node.params(), cctx);
             return (ctx, _) -> {
                 if (!(ctx.rawEvent() instanceof LingeringPotionSplashEvent lpse)) return 0;
                 AreaEffectCloud cloud = lpse.getAreaEffectCloud();
@@ -664,10 +745,13 @@ public final class UtilityEffects {
             };
         });
 
-        bind(reg, "extend_splash_by_allies", "Extend newly applied beneficial splash potion effects per affected ally", (node, cctx) -> {
-            ParamReader pr = cctx.params(node.params());
-            BoundNumber bPerAlly = pr.num("per-ally", 0.10).clamped(0.0, 2.0);
-            BoundNumber bMaxBonus = pr.num("max-bonus", 0.60).clamped(0.0, 5.0);
+        var extendSplashByAlliesPerAlly = ParamKey.formula("per-ally", 0.10, 0.0, 2.0);
+        var extendSplashByAlliesMaxBonus = ParamKey.formula("max-bonus", 0.60, 0.0, 5.0);
+        reg.effect("extend_splash_by_allies").describe("Extend newly applied beneficial splash potion effects per affected ally")
+                .params(extendSplashByAlliesPerAlly, extendSplashByAlliesMaxBonus)
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bPerAlly = extendSplashByAlliesPerAlly.read(node.params(), cctx);
+            BoundNumber<VarScope> bMaxBonus = extendSplashByAlliesMaxBonus.read(node.params(), cctx);
             return (ctx, _) -> {
                 if (!(ctx.rawEvent() instanceof PotionSplashEvent pse)) return 0;
                 Player actor = ctx.actor();
@@ -716,8 +800,8 @@ public final class UtilityEffects {
         if (Bukkit.getServer() == null) return CompiledEffect.NOOP;
         String raw = String.valueOf(p.getOrDefault("value", "")).trim();
         String name;
-        BoundNumber bAmp;
-        BoundNumber bDur;
+        BoundNumber<VarScope> bAmp;
+        BoundNumber<VarScope> bDur;
         if (!raw.isEmpty()) {
             String[] parts = raw.split("\\s+");
             name = parts[0];
@@ -733,11 +817,11 @@ public final class UtilityEffects {
             bAmp = BoundNumber.constant(ampVal);
             bDur = BoundNumber.constant(durVal);
         } else {
-            name = String.valueOf(p.getOrDefault("type", ""));
-            bAmp = cctx.number(p.get("amplifier"), 0.0);
-            bDur = cctx.durationTicks(p.get("duration"), 60L);
+            name = POTION_TYPE.read(p, cctx);
+            bAmp = POTION_AMP.read(p, cctx);
+            bDur = POTION_DURATION.read(p, cctx);
         }
-        BoundNumber bDurMult = cctx.number(p.get("duration_multiplier"), 1.0).clamped(0.1, 10.0);
+        BoundNumber<VarScope> bDurMult = POTION_SCALE.read(p, cctx);
         BoundValue<PotionEffectType> typeVal = cctx.value(name, null, rawName -> {
             String mapped = cctx.resolveStatusAlias(rawName);
             NamespacedKey key = mapped.contains(":") ? NamespacedKey.fromString(mapped) : NamespacedKey.minecraft(mapped);
@@ -746,34 +830,11 @@ public final class UtilityEffects {
         if (typeVal.isConstant() && typeVal.constantValue() == null) return CompiledEffect.NOOP;
         if (typeVal.isConstant() && bAmp.isConstant() && bDur.isConstant() && bDurMult.isConstant()) {
             PotionEffectType constType = typeVal.constantValue();
-            boolean harmful = constType.getEffectCategory() == PotionEffectType.Category.HARMFUL;
             int durTicks = Math.max(10, (int) Math.round(bDur.constantValue() * bDurMult.constantValue()));
             PotionEffect frozen = new PotionEffect(constType, durTicks, Math.max(0, (int) Math.round(bAmp.constantValue())));
-            return (ctx, targets) -> ctx.services().forEachEntity(targets, le -> {
-                if (harmful && !le.getUniqueId().equals(ctx.actor().getUniqueId()) && !ctx.services().canDamageEntity(ctx.actor(), le)) {
-                    return false;
-                }
-                le.addPotionEffect(frozen);
-                return true;
-            });
+            return new CoreEffect.Potion(typeVal, bAmp, bDur, bDurMult, frozen);
         }
-        return (ctx, targets) -> {
-            PotionEffectType type = typeVal.resolve(ctx);
-            if (type == null) return 0;
-            boolean harmful = type.getEffectCategory() == PotionEffectType.Category.HARMFUL;
-            int durTicks = Math.max(10, (int) Math.round(bDur.evalTicks(ctx.vars(), 10L) * bDurMult.eval(ctx.vars())));
-            PotionEffect pe = new PotionEffect(type, durTicks, Math.max(0, (int) Math.round(bAmp.eval(ctx.vars()))));
-            return ctx.services().forEachEntity(targets, le -> {
-                if (harmful && !le.getUniqueId().equals(ctx.actor().getUniqueId()) && !ctx.services().canDamageEntity(ctx.actor(), le)) {
-                    return false;
-                }
-                le.addPotionEffect(pe);
-                return true;
-            });
-        };
+        return new CoreEffect.Potion(typeVal, bAmp, bDur, bDurMult, null);
     }
 
-    private static void bind(StrandRegistry reg, String id, String desc, EffectCompiler compiler) {
-        reg.registerEffect(PrimitiveMetadata.simple(Category.EFFECT, id, desc, true), compiler);
-    }
 }

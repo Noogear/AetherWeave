@@ -1,7 +1,8 @@
 package com.aether.weave.engine.compile;
 
 import com.aether.config.node.ConfigNode;
-import com.aether.weave.api.model.CuePriority;
+import com.aether.math.bound.UnitParser;
+import com.aether.text.CuePriority;
 import com.aether.weave.api.model.ModifierOp;
 import com.aether.weave.api.model.WeaveSpecs.CueKind;
 import com.aether.weave.api.model.WeaveSpecs.CueSpec;

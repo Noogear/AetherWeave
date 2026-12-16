@@ -77,6 +77,15 @@ public final class RuneItemService implements Listener {
     }
 
     /** Builds a physical tradable Rune or Conduit ItemStack (CraftEngine-first via AetherLib). */
+    public @Nullable ItemStack createRecipeOutput(WeaveRegistrySnapshot snapshot, RuneRecipeSpec recipe, int amount) {
+        if (recipe.resultKind() != RecipeKind.ITEM) return createTileItem(snapshot, recipe.resultId(), amount);
+        if (recipe.itemSpec() == null) return null;
+        ItemStack output = tryBuildAny(recipe.itemSpec());
+        if (output == null || output.getType().isAir() || amount > output.getMaxStackSize()) return null;
+        output.setAmount(amount);
+        return output;
+    }
+
     public @Nullable ItemStack createTileItem(WeaveRegistrySnapshot snap, WeaveKey tileId, int amount) {
         AugmentDefinition aug = snap.augment(tileId);
         if (aug != null) return createRuneItem(aug, amount);

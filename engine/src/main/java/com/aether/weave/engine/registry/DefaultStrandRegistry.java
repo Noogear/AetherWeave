@@ -1,6 +1,7 @@
 package com.aether.weave.engine.registry;
 
 import com.aether.weave.api.WeaveKey;
+import com.aether.weave.api.model.WeaveSpecs.EffectNode;
 import com.aether.weave.api.spi.PrimitiveMetadata;
 import com.aether.weave.api.spi.PrimitiveMetadata.Category;
 import com.aether.weave.api.spi.PrimitiveMetadata.MechanicModule;
@@ -61,7 +62,17 @@ public final class DefaultStrandRegistry implements StrandRegistry {
 
     @Override
     public AutoCloseable registerEffect(PrimitiveMetadata metadata, EffectCompiler compiler) {
-        return registerExecutable(metadata, Category.EFFECT, effects, compiler);
+        String key = metadata.shorthandParamKey();
+        if (key == null || key.equals("value")) return registerExecutable(metadata, Category.EFFECT, effects, compiler);
+        Objects.requireNonNull(compiler, "compiler");
+        return registerExecutable(metadata, Category.EFFECT, effects, (node, context) -> {
+            var params = node.params();
+            if (params.size() == 1 && params.get("value") != null) {
+                node = new EffectNode(node.id(), node.type(), Map.of(key, params.get("value")),
+                        node.targetOverride(), node.children(), node.elseChildren(), node.inlineCues());
+            }
+            return compiler.compile(node, context);
+        });
     }
 
     @Override

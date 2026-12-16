@@ -1,22 +1,25 @@
 package com.aether.weave.plugin.runtime.primitives;
 
-import com.aether.weave.api.spi.BoundNumber;
+import com.aether.math.bound.BoundNumber;
 import com.aether.weave.api.spi.BoundValues.BoundText;
 import com.aether.weave.api.spi.BoundValues.CompiledTag;
-import com.aether.weave.api.spi.PrimitiveMetadata;
-import com.aether.weave.api.spi.PrimitiveMetadata.Category;
+import com.aether.weave.api.spi.ParamKey;
+import com.aether.action.meta.ParamType;
 import com.aether.weave.api.spi.PrimitiveMetadata.StrandRegistry;
 import com.aether.weave.api.spi.StrandRuntime.CompiledCondition;
-import com.aether.weave.api.spi.StrandRuntime.ConditionCompiler;
+import com.aether.weave.api.spi.StrandRuntime.VarScope;
 import com.aether.weave.api.spi.WeaveCapabilities.ManagedBlockCapability;
 import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
 import io.papermc.paper.registry.TypedKey;
 import io.papermc.paper.registry.keys.tags.EnchantmentTagKeys;
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.World;
+import org.bukkit.advancement.Advancement;
+import org.bukkit.block.Biome;
 import org.bukkit.block.Block;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Boss;
@@ -28,9 +31,13 @@ import org.bukkit.event.entity.ProjectileHitEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerItemDamageEvent;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.util.NumberConversions;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Predicate;
 
@@ -40,7 +47,35 @@ import java.util.function.Predicate;
  */
 public final class BuiltinConditions {
 
+    private static final EnumSet<Material> ARMOR_MATERIALS = buildArmorMaterials();
+
+    private static EnumSet<Material> buildArmorMaterials() {
+        EnumSet<Material> set = EnumSet.noneOf(Material.class);
+        for (Material m : Material.values()) {
+            String name = m.name();
+            if (name.endsWith("_HELMET") || name.endsWith("_CHESTPLATE")
+                    || name.endsWith("_LEGGINGS") || name.endsWith("_BOOTS")) {
+                set.add(m);
+            }
+        }
+        return set;
+    }
+
     private BuiltinConditions() {}
+
+    private static final class Curses {
+        static final java.util.Set<Enchantment> VALUES = load();
+
+        private static java.util.Set<Enchantment> load() {
+            var registry = RegistryAccess.registryAccess().getRegistry(RegistryKey.ENCHANTMENT);
+            var tag = registry.getTag(EnchantmentTagKeys.CURSE);
+            var result = new java.util.HashSet<Enchantment>();
+            for (var enchantment : registry) {
+                if (tag.contains(TypedKey.create(RegistryKey.ENCHANTMENT, enchantment.key()))) result.add(enchantment);
+            }
+            return java.util.Set.copyOf(result);
+        }
+    }
 
     public static void registerAll(StrandRegistry reg) {
         flag(reg, "sneaking", "Actor is sneaking", (ctx, _) -> ctx.actor().isSneaking());
@@ -59,8 +94,28 @@ public final class BuiltinConditions {
         flag(reg, "sliding", "Actor is sprinting and sneaking", (ctx, _) -> ctx.actor().isSprinting() && ctx.actor().isSneaking());
         flag(reg, "empty_hand", "Actor main hand is empty", (ctx, _) -> ctx.actor().getInventory().getItemInMainHand().getType().isAir());
         flag(reg, "unarmed", "Actor main hand is empty", (ctx, _) -> ctx.actor().getInventory().getItemInMainHand().getType().isAir());
-        flag(reg, "in_nether", "Actor is in the Nether", (ctx, _) -> ctx.actor().getWorld().getEnvironment() == World.Environment.NETHER);
-        flag(reg, "in_end", "Actor is in the End", (ctx, _) -> ctx.actor().getWorld().getEnvironment() == World.Environment.THE_END);
+        reg.condition("in_nether").describe("Actor is in the Nether").bind((_, cctx) -> {
+            String worldName = cctx.worldName();
+            if (worldName != null && Bukkit.getServer() != null) {
+                World w = Bukkit.getWorld(worldName);
+                if (w != null) {
+                    return w.getEnvironment() == World.Environment.NETHER
+                            ? CompiledCondition.ALWAYS_TRUE : CompiledCondition.ALWAYS_FALSE;
+                }
+            }
+            return (ctx, _) -> ctx.actor().getWorld().getEnvironment() == World.Environment.NETHER;
+        });
+        reg.condition("in_end").describe("Actor is in the End").bind((_, cctx) -> {
+            String worldName = cctx.worldName();
+            if (worldName != null && Bukkit.getServer() != null) {
+                World w = Bukkit.getWorld(worldName);
+                if (w != null) {
+                    return w.getEnvironment() == World.Environment.THE_END
+                            ? CompiledCondition.ALWAYS_TRUE : CompiledCondition.ALWAYS_FALSE;
+                }
+            }
+            return (ctx, _) -> ctx.actor().getWorld().getEnvironment() == World.Environment.THE_END;
+        });
         flag(reg, "target_burning", "Target is on fire", (_, target) -> target != null && target.getFireTicks() > 0);
         flag(reg, "target_boss", "Target implements Boss", (_, target) -> target instanceof Boss);
         flag(reg, "in_combat", "Actor engaged in combat recently", (ctx, _) -> ctx.services().isInCombat(ctx.actor().getUniqueId()));
@@ -98,16 +153,14 @@ public final class BuiltinConditions {
         flag(reg, "holding_cursed", "Actor main hand holds an item with a curse enchantment", (ctx, _) -> {
             ItemStack hand = ctx.actor().getInventory().getItemInMainHand();
             if (hand.getType().isAir() || hand.getEnchantments().isEmpty()) return false;
-            var curseTag = RegistryAccess.registryAccess()
-                    .getRegistry(RegistryKey.ENCHANTMENT)
-                    .getTag(EnchantmentTagKeys.CURSE);
             for (Enchantment ench : hand.getEnchantments().keySet()) {
-                if (curseTag.contains(TypedKey.create(RegistryKey.ENCHANTMENT, ench.key()))) return true;
+                if (Curses.VALUES.contains(ench)) return true;
             }
             return false;
         });
 
-        bind(reg, "dual_wielding", "Both hands hold melee weapons (#swords or #axes)", (_, cctx) -> {
+        reg.condition("dual_wielding").describe("Both hands hold melee weapons (#swords or #axes)")
+                .bind((_, cctx) -> {
             Predicate<ItemStack> sword = cctx.itemMatcher("#swords");
             Predicate<ItemStack> axe = cctx.itemMatcher("#axes");
             return (ctx, _) -> {
@@ -117,8 +170,10 @@ public final class BuiltinConditions {
             };
         });
 
-        bind(reg, "chance", "Random probability check (0.0..1.0 or percentage)", (arg, cctx) -> {
-            BoundNumber prob = cctx.number(arg, 0.0);
+        reg.condition("chance").describe("Random probability check (0.0..1.0 or percentage)")
+                .params(ParamKey.raw("value", ParamType.FORMULA).required()).shorthand("value")
+                .bind((arg, cctx) -> {
+            BoundNumber<VarScope> prob = cctx.number(arg, 0.0);
             if (prob.isConstant()) {
                 double p = prob.constantValue();
                 if (p <= 0.0) return CompiledCondition.ALWAYS_FALSE;
@@ -128,7 +183,9 @@ public final class BuiltinConditions {
             return (ctx, _) -> ThreadLocalRandom.current().nextDouble() < prob.eval(ctx.vars());
         });
 
-        bind(reg, "event.has_tag", "Active DamagePipeline source tag matches prefix", (arg, cctx) -> {
+        reg.condition("event.has_tag").describe("Active DamagePipeline source tag matches prefix")
+                .params(ParamKey.raw("value", ParamType.STRING).required()).shorthand("value")
+                .bind((arg, cctx) -> {
             BoundText tagText = cctx.text(arg.trim(), "");
             if (tagText.isStatic()) {
                 String tag = tagText.raw();
@@ -137,17 +194,23 @@ public final class BuiltinConditions {
             return (ctx, _) -> ctx.services().hasSourceTag(tagText.evalPlain(ctx));
         });
 
-        bind(reg, "target.has_tag", "Target entity carries hierarchical tag", (arg, cctx) -> {
+        reg.condition("target.has_tag").describe("Target entity carries hierarchical tag")
+                .params(ParamKey.raw("value", ParamType.STRING).required()).shorthand("value")
+                .bind((arg, cctx) -> {
             CompiledTag tag = cctx.tag(arg);
             return (ctx, target) -> target != null && ctx.services().hasEntityTag(target, tag);
         });
 
-        bind(reg, "has_tag", "Actor carries hierarchical tag", (arg, cctx) -> {
+        reg.condition("has_tag").describe("Actor carries hierarchical tag")
+                .params(ParamKey.raw("value", ParamType.STRING).required()).shorthand("value")
+                .bind((arg, cctx) -> {
             CompiledTag tag = cctx.tag(arg);
             return (ctx, _) -> ctx.services().hasActorTag(ctx.actor().getUniqueId(), tag);
         });
 
-        bind(reg, "pref", "Skill toggle or choice preference matches (key or key=value)", (arg, cctx) -> {
+        reg.condition("pref").describe("Skill toggle or choice preference matches (key or key=value)")
+                .params(ParamKey.raw("value", ParamType.STRING).required()).shorthand("value")
+                .bind((arg, cctx) -> {
             String trimmed = arg.trim();
             int eq = trimmed.indexOf('=');
             if (eq > 0) {
@@ -160,12 +223,16 @@ public final class BuiltinConditions {
             return (bit >= 0 && cctx.hasPreferenceBit(bit)) ? CompiledCondition.ALWAYS_TRUE : CompiledCondition.ALWAYS_FALSE;
         });
 
-        bind(reg, "holding", "Actor main-hand item matches spec or group", (arg, cctx) -> {
+        reg.condition("holding").describe("Actor main-hand item matches spec or group")
+                .params(ParamKey.raw("value", ParamType.ITEM_SPEC).required()).shorthand("value")
+                .bind((arg, cctx) -> {
             Predicate<ItemStack> matcher = cctx.itemMatcher(arg);
             return (ctx, _) -> matcher.test(ctx.actor().getInventory().getItemInMainHand());
         });
 
-        bind(reg, "wearing", "Actor armor slot contains matching item spec", (arg, cctx) -> {
+        reg.condition("wearing").describe("Actor armor slot contains matching item spec")
+                .params(ParamKey.raw("value", ParamType.ITEM_SPEC).required()).shorthand("value")
+                .bind((arg, cctx) -> {
             Predicate<ItemStack> matcher = cctx.itemMatcher(arg);
             return (ctx, _) -> {
                 for (ItemStack armor : ctx.actor().getInventory().getArmorContents()) {
@@ -175,27 +242,36 @@ public final class BuiltinConditions {
             };
         });
 
-        bind(reg, "standing_on", "Block beneath actor matches spec, group, or managed:<id>", (arg, cctx) -> {
+        reg.condition("standing_on").describe("Block beneath actor matches spec, group, or managed:<id>")
+                .params(ParamKey.raw("value", ParamType.BLOCK_SPEC).required()).shorthand("value")
+                .bind((arg, cctx) -> {
             String trimmed = arg.trim();
             if (trimmed.startsWith("managed:")) {
                 ManagedBlockCapability bound = cctx.capability(ManagedBlockCapability.class);
                 return (ctx, _) -> {
                     ManagedBlockCapability mb = bound != null ? bound : ctx.services().capabilityOrNull(ManagedBlockCapability.class);
                     if (mb == null) return false;
-                    Block below = ctx.actor().getLocation().subtract(0, 0.25, 0).getBlock();
-                    return mb.matches(below, trimmed);
+                    Block below = blockBeneathActor(ctx);
+                    return below != null && mb.matches(below, trimmed);
                 };
             }
             Predicate<Material> matcher = cctx.blockMatcher(trimmed);
-            return (ctx, _) -> matcher.test(ctx.actor().getLocation().subtract(0, 0.25, 0).getBlock().getType());
+            return (ctx, _) -> {
+                Block below = blockBeneathActor(ctx);
+                return below != null && matcher.test(below.getType());
+            };
         });
 
-        bind(reg, "block", "Event block matches spec or configured block group", (arg, cctx) -> {
+        reg.condition("block").describe("Event block matches spec or configured block group")
+                .params(ParamKey.raw("value", ParamType.BLOCK_SPEC).required()).shorthand("value")
+                .bind((arg, cctx) -> {
             Predicate<Material> matcher = cctx.blockMatcher(arg);
             return (ctx, _) -> ctx.eventBlock() != null && matcher.test(ctx.eventBlock().getType());
         });
 
-        bind(reg, "perm", "Actor holds Bukkit permission node", (arg, cctx) -> {
+        reg.condition("perm").describe("Actor holds Bukkit permission node")
+                .params(ParamKey.raw("value", ParamType.STRING).required()).shorthand("value")
+                .bind((arg, cctx) -> {
             BoundText permText = cctx.text(arg.trim(), "");
             if (permText.isStatic()) {
                 String perm = permText.raw();
@@ -204,47 +280,99 @@ public final class BuiltinConditions {
             return (ctx, _) -> ctx.actor().hasPermission(permText.evalPlain(ctx));
         });
 
-        bind(reg, "world", "Actor is inside named world", (arg, cctx) -> {
+        reg.condition("world").describe("Actor is inside named world")
+                .params(ParamKey.raw("value", ParamType.WORLD).required()).shorthand("value")
+                .bind((arg, cctx) -> {
             BoundText worldText = cctx.text(arg.trim(), "");
             if (worldText.isStatic()) {
                 String world = worldText.raw();
+                String compiledWorld = cctx.worldName();
+                if (compiledWorld != null) {
+                    return compiledWorld.equalsIgnoreCase(world)
+                            ? CompiledCondition.ALWAYS_TRUE : CompiledCondition.ALWAYS_FALSE;
+                }
                 return (ctx, _) -> ctx.actor().getWorld().getName().equalsIgnoreCase(world);
             }
             return (ctx, _) -> ctx.actor().getWorld().getName().equalsIgnoreCase(worldText.evalPlain(ctx));
         });
 
-        bind(reg, "in_biome", "Actor biome key contains token", (arg, cctx) -> {
+        reg.condition("in_biome").describe("Actor biome key contains token")
+                .params(ParamKey.raw("value", ParamType.BIOME).required()).shorthand("value")
+                .bind((arg, cctx) -> {
             BoundText tokenText = cctx.text(arg.trim(), "");
             if (tokenText.isStatic()) {
                 String token = tokenText.raw().toLowerCase(Locale.ROOT);
-                return (ctx, _) -> ctx.actor().getLocation().getBlock().getBiome().getKey().toString().toLowerCase(Locale.ROOT).contains(token);
+                if (Bukkit.getServer() != null) {
+                    var registry = RegistryAccess.registryAccess().getRegistry(RegistryKey.BIOME);
+                    Set<Biome> matched = new HashSet<>();
+                    for (Biome b : registry) {
+                        if (b.getKey().toString().toLowerCase(Locale.ROOT).contains(token)) {
+                            matched.add(b);
+                        }
+                    }
+                    if (matched.isEmpty()) return CompiledCondition.ALWAYS_FALSE;
+                    if (matched.size() == 1) {
+                        Biome single = matched.iterator().next();
+                        return (ctx, _) -> biomeAtActor(ctx) == single;
+                    }
+                    Set<Biome> frozen = Set.copyOf(matched);
+                    return (ctx, _) -> {
+                        Biome b = biomeAtActor(ctx);
+                        return b != null && frozen.contains(b);
+                    };
+                }
+                return (ctx, _) -> {
+                    Biome b = biomeAtActor(ctx);
+                    return b != null && b.getKey().toString().toLowerCase(Locale.ROOT).contains(token);
+                };
             }
-            return (ctx, _) -> ctx.actor().getLocation().getBlock().getBiome().getKey().toString().toLowerCase(Locale.ROOT)
-                    .contains(tokenText.evalPlain(ctx).toLowerCase(Locale.ROOT));
+            return (ctx, _) -> {
+                Biome b = biomeAtActor(ctx);
+                return b != null && b.getKey().toString().toLowerCase(Locale.ROOT)
+                        .contains(tokenText.evalPlain(ctx).toLowerCase(Locale.ROOT));
+            };
         });
 
-        bind(reg, "advancement", "Actor has completed vanilla/datapack advancement", (arg, _) -> {
+        reg.condition("advancement").describe("Actor has completed vanilla/datapack advancement")
+                .params(ParamKey.raw("value", ParamType.STRING).required()).shorthand("value")
+                .bind((arg, _) -> {
             NamespacedKey key = NamespacedKey.fromString(arg.trim());
             if (key == null) return CompiledCondition.ALWAYS_FALSE;
+            Advancement[] cached = new Advancement[1];
             return (ctx, _) -> {
-                var adv = Bukkit.getAdvancement(key);
-                return adv != null && ctx.actor().getAdvancementProgress(adv).isDone();
+                Advancement adv = cached[0];
+                if (adv == null) {
+                    adv = Bukkit.getAdvancement(key);
+                    if (adv == null) return false;
+                    cached[0] = adv;
+                }
+                return ctx.actor().getAdvancementProgress(adv).isDone();
             };
         });
     }
 
+    private static @Nullable Block blockBeneathActor(com.aether.weave.api.spi.StrandRuntime.InvocationContext ctx) {
+        Location tmp = ctx.scratchLocationA();
+        Location loc = tmp != null ? ctx.actor().getLocation(tmp) : null;
+        if (loc == null) loc = ctx.actor().getLocation();
+        if (loc == null || loc.getWorld() == null) return null;
+        return loc.getWorld().getBlockAt(loc.getBlockX(), NumberConversions.floor(loc.getY() - 0.25), loc.getBlockZ());
+    }
+
+    private static @Nullable Biome biomeAtActor(com.aether.weave.api.spi.StrandRuntime.InvocationContext ctx) {
+        Location tmp = ctx.scratchLocationA();
+        Location loc = tmp != null ? ctx.actor().getLocation(tmp) : null;
+        if (loc == null) loc = ctx.actor().getLocation();
+        if (loc == null || loc.getWorld() == null) return null;
+        return loc.getWorld().getBiome(loc.getBlockX(), loc.getBlockY(), loc.getBlockZ());
+    }
+
     static boolean isArmorMaterial(@Nullable Material mat) {
-        if (mat == null || mat.isAir()) return false;
-        String name = mat.name();
-        return name.endsWith("_HELMET") || name.endsWith("_CHESTPLATE")
-                || name.endsWith("_LEGGINGS") || name.endsWith("_BOOTS");
+        return mat != null && ARMOR_MATERIALS.contains(mat);
     }
 
     private static void flag(StrandRegistry reg, String id, String desc, CompiledCondition predicate) {
-        reg.registerCondition(PrimitiveMetadata.simple(Category.CONDITION, id, desc, true), (_, _) -> predicate);
+        reg.condition(id).describe(desc).bind((_, _) -> predicate);
     }
 
-    private static void bind(StrandRegistry reg, String id, String desc, ConditionCompiler compiler) {
-        reg.registerCondition(PrimitiveMetadata.simple(Category.CONDITION, id, desc, true), compiler);
-    }
 }

@@ -31,7 +31,6 @@ skills:
       cd: "max(2.5s, 5.5s - level * 0.5s)"
       cost: { mana: 16, refund-on-miss: true }
       max-chain-depth: 3
-      source-tag: skill.sanguine.corpse_explosion
       module: weave:corpse_explosion
       config: { search-radius: 12, blast-radius: 4.2, max-corpses: maxc, damage: dmg }
 
@@ -112,7 +111,7 @@ skills:
         - spread-tag: { tag: state.plague, radius: 6, duration: 7s }
         - to: { type: sphere, radius: 6, team: enemy, max: 10 }
           run:
-            - damage: { amount: dmg, element: poison, source-tag: skill.sanguine.plague }
+            - damage: { amount: dmg, element: poison }
             - potion: "poison 1 3s"
 
   last_rites:

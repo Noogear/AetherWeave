@@ -5,6 +5,7 @@ import com.aether.dialog.DeclarativeDialogHost;
 import com.aether.dialog.DialogPresenter;
 import com.aether.dialog.DialogSession;
 import com.aether.dialog.QuickDialogs;
+import com.aether.item.IconPrototypeCache;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.model.BehaviorSpec;
 import com.aether.weave.api.model.DomainDefinitions.AugmentDefinition;
@@ -57,7 +58,7 @@ final class WeaveDialogViews {
             WeavePlayerManager.Session session,
             Player player,
             SkillDefinition skill,
-            @Nullable WeaveIconCache iconCache,
+            @Nullable IconPrototypeCache iconCache,
             HostCallbacks host
     ) {
         Locale loc = msgs.resolveLocale(player);

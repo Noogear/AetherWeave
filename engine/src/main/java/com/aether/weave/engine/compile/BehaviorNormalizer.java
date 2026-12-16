@@ -3,6 +3,7 @@ package com.aether.weave.engine.compile;
 import com.aether.config.diagnostic.ConfigDiagnostics;
 import com.aether.config.diagnostic.DiagnosticCategory;
 import com.aether.config.node.ConfigNode;
+import com.aether.math.bound.UnitParser;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.model.BehaviorSpec;
 import com.aether.weave.api.model.TriggerSpec;
@@ -32,7 +33,7 @@ final class BehaviorNormalizer {
 
     private BehaviorNormalizer() {}
 
-    static @Nullable BehaviorSpec parseBehavior(String rawKey, ConfigNode.MapNode bm, int skillPriority, ConfigDiagnostics diag) {
+    static @Nullable BehaviorSpec parseBehavior(String rawKey, ConfigNode.MapNode bm, int skillPriority, String defaultSourceTag, ConfigDiagnostics diag) {
         TriggerSpec trigger = parseTriggerKey(rawKey, bm, diag);
         if (trigger == null) return null;
 
@@ -41,7 +42,7 @@ final class BehaviorNormalizer {
         int maxLevel = intVal(bm, "max-level", 0);
         int priority = intVal(bm, "priority", skillPriority);
         int maxChainDepth = Math.max(0, intVal(bm, "max-chain-depth", 0));
-        String sourceTag = str(bm, "source-tag", null);
+        String sourceTag = str(bm, "source-tag", defaultSourceTag);
 
         ModuleBinding module = null;
         String rawMod = str(bm, "module", null);
@@ -73,7 +74,8 @@ final class BehaviorNormalizer {
         }
 
         return new BehaviorSpec(
-                id, minLevel, maxLevel, priority, maxChainDepth, sourceTag, module, trigger,
+                id, minLevel, maxLevel, priority, maxChainDepth, sourceTag,
+                boolVal(bm, "allow-self-reentry", false), module, trigger,
                 when, abuse, count, cooldown, cost, modifiers, delivery, targeter,
                 effects, cues, onStart, onTick, onStop, onCancel
         );

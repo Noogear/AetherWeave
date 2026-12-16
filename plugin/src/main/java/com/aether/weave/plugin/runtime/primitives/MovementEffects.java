@@ -1,12 +1,12 @@
 package com.aether.weave.plugin.runtime.primitives;
 
-import com.aether.weave.api.spi.BoundNumber;
+import com.aether.math.bound.BoundNumber;
 import com.aether.weave.api.spi.ParamReader;
-import com.aether.weave.api.spi.PrimitiveMetadata;
-import com.aether.weave.api.spi.PrimitiveMetadata.Category;
-import com.aether.weave.api.spi.PrimitiveMetadata.ParamSchema;
+import com.aether.weave.api.spi.StrandRuntime.VarScope;
+import com.aether.weave.api.spi.ParamKey;
+import com.aether.action.meta.ParamType;
+import com.aether.weave.engine.runtime.CoreEffect;
 import com.aether.weave.api.spi.PrimitiveMetadata.StrandRegistry;
-import com.aether.weave.api.spi.StrandRuntime.EffectCompiler;
 import com.aether.weave.api.spi.WeaveCapabilities.HistoryRewindCapability;
 import com.aether.weave.plugin.runtime.RuntimeInvocation;
 import org.bukkit.Bukkit;
@@ -20,7 +20,6 @@ import org.bukkit.entity.Player;
 import org.bukkit.util.Vector;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.Map;
 
 /**
  * Registers all built-in locomotion, teleportation, and spatial rewind effect compilers.
@@ -30,28 +29,24 @@ public final class MovementEffects {
     private MovementEffects() {}
 
     public static void registerAll(StrandRegistry reg) {
-        reg.registerEffect(new PrimitiveMetadata("velocity", Category.EFFECT, "Set actor horizontal forward and vertical y velocity",
-                Map.of("forward", ParamSchema.of("string", "Forward velocity along horizontal look axis", false),
-                        "y", ParamSchema.of("string", "Vertical velocity component", false)), false),
-                (node, cctx) -> {
-                    Map<String, Object> p = node.params();
-                    BoundNumber bFwd = cctx.number(p.get("forward"), 0.0);
-                    BoundNumber bY = cctx.number(p.get("y"), 0.0);
-                    return (ctx, _) -> {
-                        double fwd = bFwd.eval(ctx.vars());
-                        double y = bY.eval(ctx.vars());
-                        Vector v = ctx.actor().getLocation().getDirection().setY(0);
-                        if (v.lengthSquared() > 0.001) v.normalize().multiply(fwd);
-                        v.setY(y);
-                        ctx.actor().setVelocity(v);
-                        return 1;
-                    };
-                });
+        var velocityForward = ParamKey.formula("forward", 0.0);
+        var velocityY = ParamKey.formula("y", 0.0);
+        reg.effect("velocity").describe("Set actor horizontal forward and vertical y velocity")
+                .params(velocityForward, velocityY)
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bFwd = velocityForward.read(node.params(), cctx);
+            BoundNumber<VarScope> bY = velocityY.read(node.params(), cctx);
+            return new CoreEffect.Velocity(bFwd, bY);
 
-        bind(reg, "bounce_velocity", "Rebound actor upward proportional to sqrt(fall_distance)", (node, cctx) -> {
-            Map<String, Object> p = node.params();
-            BoundNumber bFactor = cctx.number(p.getOrDefault("factor", p.get("value")), 0.32);
-            BoundNumber bMaxY = cctx.number(p.get("max-y"), 1.45);
+        });
+
+        var bounceVelocityFactor = ParamKey.formula("factor", 0.32).alias("value");
+        var bounceVelocityMaxY = ParamKey.formula("max-y", 1.45);
+        reg.effect("bounce_velocity").describe("Rebound actor upward proportional to sqrt(fall_distance)")
+                .params(bounceVelocityFactor, bounceVelocityMaxY).shorthand("factor")
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bFactor = bounceVelocityFactor.read(node.params(), cctx);
+            BoundNumber<VarScope> bMaxY = bounceVelocityMaxY.read(node.params(), cctx);
             return (ctx, _) -> {
                 double factor = bFactor.eval(ctx.vars());
                 double maxY = bMaxY.eval(ctx.vars());
@@ -63,8 +58,11 @@ public final class MovementEffects {
             };
         });
 
-        bind(reg, "negate_fall", "Grant temporary fall-damage immunity", (node, cctx) -> {
-            BoundNumber bMs = cctx.durationMillis(node.params().getOrDefault("duration", node.params().get("value")), 4000L);
+        var negateFallDuration = ParamKey.millis("duration", 4000L).alias("value");
+        reg.effect("negate_fall").describe("Grant temporary fall-damage immunity")
+                .params(negateFallDuration).shorthand("duration")
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bMs = negateFallDuration.read(node.params(), cctx);
             return (ctx, _) -> {
                 ctx.services().grantFallImmunity(ctx.actor().getUniqueId(), bMs.evalMillis(ctx.vars(), 0L));
                 ctx.actor().setFallDistance(0f);
@@ -72,7 +70,9 @@ public final class MovementEffects {
             };
         });
 
-        bind(reg, "allow_flight", "Toggle survival/adventure flight permission safely", (node, _) -> {
+        reg.effect("allow_flight").describe("Toggle survival/adventure flight permission safely")
+                .params(ParamKey.raw("value", ParamType.BOOLEAN)).shorthand("value")
+                .bind((node, _) -> {
             boolean allow = Boolean.parseBoolean(String.valueOf(node.params().getOrDefault("value", true)));
             return (ctx, _) -> {
                 Player actor = ctx.actor();
@@ -84,12 +84,16 @@ public final class MovementEffects {
             };
         });
 
-        bind(reg, "blink", "Short-range headroom and safe-ground checked forward teleport", (node, cctx) -> {
+        var blinkDistance = ParamKey.formula("distance", 8.0).alias("value");
+        var blinkSafeGround = ParamKey.bool("safe-ground", true);
+        reg.effect("blink").describe("Short-range headroom and safe-ground checked forward teleport")
+                .params(blinkDistance, blinkSafeGround).shorthand("distance")
+                .bind((node, cctx) -> {
             ParamReader pr = cctx.params(node.params());
             double maxDist = Math.max(2.0, cctx.blinkMaxDistance());
-            BoundNumber bDist = pr.num("distance", "value", 8.0).clamped(2.0, maxDist);
+            BoundNumber<VarScope> bDist = blinkDistance.read(node.params(), cctx).clamped(2.0, maxDist);
             boolean safeGround = pr.has("safe-ground")
-                    ? pr.bool("safe-ground", true)
+                    ? blinkSafeGround.read(node.params(), cctx)
                     : !"air".equalsIgnoreCase(cctx.preferenceChoice("mode", "safe"));
             return (ctx, _) -> {
                 Location dest = findSafeBlink(ctx.actor(), bDist.eval(ctx.vars()), safeGround);
@@ -99,8 +103,11 @@ public final class MovementEffects {
             };
         });
 
-        bind(reg, "swap_locations", "Swap world locations with the primary entity (safe-ground guarded)", (node, cctx) -> {
-            boolean safeGround = cctx.params(node.params()).bool("safe-ground", true);
+        var swapLocationsSafeGround = ParamKey.bool("safe-ground", true);
+        reg.effect("swap_locations").describe("Swap world locations with the primary entity (safe-ground guarded)")
+                .params(swapLocationsSafeGround)
+                .bind((node, cctx) -> {
+            boolean safeGround = swapLocationsSafeGround.read(node.params(), cctx);
             return (ctx, targets) -> {
                 LivingEntity target = targets.singleEntity != null ? targets.singleEntity : ctx.primaryEntity();
                 if (target == null || target.getUniqueId().equals(ctx.actor().getUniqueId())) return 0;
@@ -115,18 +122,22 @@ public final class MovementEffects {
             };
         });
 
-        bind(reg, "teleport_top", "Teleport actor to target bundle location keeping view angles", (_, _) -> (ctx, targets) -> {
-            if (targets.location == null) return 0;
-            Location dest = targets.location.clone();
-            Location cur = ctx.actor().getLocation();
-            dest.setYaw(cur.getYaw());
-            dest.setPitch(cur.getPitch());
+        reg.effect("teleport_top").describe("Teleport actor to target bundle location keeping view angles")
+                .bind((_, _) -> (ctx, targets) -> {
+            Location base = targets.resolvedLocation();
+            if (base == null) return 0;
+            Location dest = base.clone();
+            dest.setYaw(ctx.actor().getYaw());
+            dest.setPitch(ctx.actor().getPitch());
             ctx.actor().teleportAsync(dest);
             return 1;
         });
 
-        bind(reg, "history_rewind", "Rewind actor position, health, and food from rewind ring buffer", (node, cctx) -> {
-            BoundNumber bMs = cctx.params(node.params()).millis("seconds", "value", 4000L);
+        var historyRewindSeconds = ParamKey.millis("seconds", 4000L).alias("value");
+        reg.effect("history_rewind").describe("Rewind actor position, health, and food from rewind ring buffer")
+                .params(historyRewindSeconds).shorthand("seconds")
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bMs = historyRewindSeconds.read(node.params(), cctx);
             HistoryRewindCapability boundBuf = cctx.capability(HistoryRewindCapability.class);
             return (ctx, _) -> {
                 HistoryRewindCapability buf = boundBuf != null ? boundBuf : ctx.services().capabilityOrNull(HistoryRewindCapability.class);
@@ -210,7 +221,4 @@ public final class MovementEffects {
         };
     }
 
-    private static void bind(StrandRegistry reg, String id, String desc, EffectCompiler compiler) {
-        reg.registerEffect(PrimitiveMetadata.simple(Category.EFFECT, id, desc, true), compiler);
-    }
 }

@@ -5,6 +5,7 @@ import com.aether.gui.menu.EntryData;
 import com.aether.gui.menu.MenuDataSource;
 import com.aether.gui.menu.MenuRegistry;
 import com.aether.gui.menu.MenuSession;
+import com.aether.item.IconPrototypeCache;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.model.BudgetMode;
 import com.aether.weave.api.model.DomainDefinitions.AugmentDefinition;
@@ -55,7 +56,7 @@ final class WeaveMenuSourceRegistrar {
     private final Supplier<WeaveRegistrySnapshot> snapshotSupplier;
     private final Supplier<Map<WeaveKey, CompiledTree>> treesSupplier;
     private final Supplier<MessageBundle> messagesSupplier;
-    private final WeaveIconCache iconCache;
+    private final IconPrototypeCache iconCache;
 
     WeaveMenuSourceRegistrar(
             WeaveMenuAndDialogHost host,
@@ -63,7 +64,7 @@ final class WeaveMenuSourceRegistrar {
             Supplier<WeaveRegistrySnapshot> snapshotSupplier,
             Supplier<Map<WeaveKey, CompiledTree>> treesSupplier,
             Supplier<MessageBundle> messagesSupplier,
-            WeaveIconCache iconCache
+            IconPrototypeCache iconCache
     ) {
         this.host = host;
         this.players = players;
@@ -483,7 +484,7 @@ final class WeaveMenuSourceRegistrar {
         RuneItemService runeItems = host.runeItems();
         RuneForgeService runeForge = host.runeForge();
         ItemStack icon = (runeItems != null && snap != null)
-                ? runeItems.createTileItem(snap, recipe.resultId(), 1)
+                ? runeItems.createRecipeOutput(snap, recipe, 1)
                 : new ItemStack(Material.AMETHYST_SHARD);
         if (icon == null) icon = new ItemStack(Material.AMETHYST_SHARD);
 

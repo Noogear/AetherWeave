@@ -16,6 +16,7 @@ import com.aether.gui.menu.MenuRegistry;
 import com.aether.gui.menu.MenuSession;
 import com.aether.gui.menu.SparrowItems;
 import com.aether.item.CustomItemRegistry;
+import com.aether.item.IconPrototypeCache;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.model.BudgetMode;
 import com.aether.weave.api.model.DomainDefinitions.AugmentDefinition;
@@ -76,7 +77,7 @@ public final class WeaveMenuAndDialogHost implements AutoCloseable {
     private final Supplier<WeaveRegistrySnapshot> snapshotSupplier;
     private final Supplier<Map<WeaveKey, CompiledTree>> treesSupplier;
     private final Supplier<MessageBundle> messagesSupplier;
-    private final WeaveIconCache iconCache;
+    private final IconPrototypeCache iconCache;
     private final SparrowItems.ViewerRevisionTracker viewerRevision = new SparrowItems.ViewerRevisionTracker();
     private final java.util.concurrent.ConcurrentHashMap<UUID, GridPos> inspectedRunePos = new java.util.concurrent.ConcurrentHashMap<>();
     private final DeclarativeMenuHost menuHost;
@@ -106,7 +107,7 @@ public final class WeaveMenuAndDialogHost implements AutoCloseable {
             Supplier<WeaveRegistrySnapshot> snapshotSupplier,
             Supplier<Map<WeaveKey, CompiledTree>> treesSupplier,
             Supplier<MessageBundle> messagesSupplier,
-            WeaveIconCache iconCache,
+            IconPrototypeCache iconCache,
             Logger logger
     ) {
         this.plugin = plugin;
@@ -257,6 +258,19 @@ public final class WeaveMenuAndDialogHost implements AutoCloseable {
                 })
                 .build();
         return menuHost.open("forge", player, ms);
+    }
+
+    public java.util.Set<String> dialogIds() { return dialogHost.registry().dialogIds(); }
+    public java.util.Set<String> dialogActionIds() { return dialogHost.registry().actionHandlerIds(); }
+    public java.util.Set<String> menuIds() { return menuHost.registry().menuIds(); }
+
+    public void previewDialogYaml(Player player, String id, String yamlContent, Map<String, Object> variables) {
+        player.showDialog(dialogHost.registry().previewYaml(id, yamlContent, player,
+                messagesSupplier.get().resolveLocale(player), variables));
+    }
+
+    public void previewMenuYaml(Player player, String id, String yamlContent) {
+        menuHost.registry().compileDraftYaml(id, yamlContent).open(player, MenuSession.EMPTY);
     }
 
     public void reload() {

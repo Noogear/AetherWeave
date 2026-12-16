@@ -1,16 +1,17 @@
 package com.aether.weave.plugin.runtime.primitives;
 
+import com.aether.math.bound.BoundNumber;
 import com.aether.weave.api.WeaveKey;
-import com.aether.weave.api.spi.BoundNumber;
 import com.aether.weave.api.spi.BoundValues.BoundValue;
+import com.aether.weave.api.spi.StrandRuntime.VarScope;
 import com.aether.weave.api.spi.BoundValues.CompiledTag;
 import com.aether.weave.api.spi.ParamReader;
-import com.aether.weave.api.spi.PrimitiveMetadata;
-import com.aether.weave.api.spi.PrimitiveMetadata.Category;
-import com.aether.weave.api.spi.PrimitiveMetadata.ParamSchema;
+import com.aether.weave.api.spi.ParamKey;
+import com.aether.action.meta.ParamType;
+import com.aether.action.meta.RefKinds;
+import com.aether.weave.engine.runtime.CoreEffect;
 import com.aether.weave.api.spi.PrimitiveMetadata.StrandRegistry;
 import com.aether.weave.api.spi.StrandRuntime.CompiledEffect;
-import com.aether.weave.api.spi.StrandRuntime.EffectCompiler;
 import com.aether.weave.plugin.runtime.RuntimeInvocation;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -119,53 +120,47 @@ public final class CombatEffects implements AutoCloseable {
     }
 
     public void register(StrandRegistry reg) {
-        reg.registerEffect(new PrimitiveMetadata("damage", Category.EFFECT, "Deal typed damage through DamagePipeline",
-                Map.of("amount", ParamSchema.of("string", "Damage formula", true),
-                        "element", ParamSchema.of("string", "Damage type ID from stats.yml", false),
-                        "source-tag", ParamSchema.of("string", "Re-entrancy source tag", false)), true),
-                (node, cctx) -> {
-                    ParamReader pr = cctx.params(node.params());
-                    BoundNumber bAmt = pr.num("amount", "value", 0.0);
-                    int defElem = cctx.defaultDamageTypeSlot();
-                    BoundValue<Integer> elemVal = pr.damageType("element", defElem);
-                    boolean hasConv = pr.has("convert_element");
-                    BoundValue<Integer> convVal = hasConv ? cctx.damageType(pr.raw("convert_element"), -1) : null;
-                    BoundNumber bConv = hasConv ? pr.num("convert_ratio", 0.0) : BoundNumber.ZERO;
-                    String explicitTag = pr.has("source-tag") ? pr.str("source-tag", "") : null;
-                    String skillKey = cctx.skillId() != null ? cctx.skillId().asString() : "weave";
-                    return (ctx, targets) -> {
-                        double amt = Math.max(0.0, bAmt.eval(ctx.vars()));
-                        if (amt <= 0.0) return 0;
-                        Integer pSlot = elemVal.resolve(ctx);
-                        int primary = pSlot != null ? pSlot : defElem;
-                        Integer sSlot = convVal != null ? convVal.resolve(ctx) : null;
-                        int secondary = sSlot != null ? sSlot : -1;
-                        double convRatio = secondary >= 0 ? bConv.eval(ctx.vars()) : 0.0;
-                        String sTag = explicitTag != null ? explicitTag : ctx.sourceTag();
-                        return ctx.services().forEachEntity(targets, le -> {
-                            boolean isSelf = le.getUniqueId().equals(ctx.actor().getUniqueId());
-                            if (!isSelf && !ctx.services().canDamageEntity(ctx.actor(), le)) return false;
-                            ctx.services().dealSkillDamage(ctx.actor(), le, amt, primary, secondary, convRatio, skillKey, sTag);
-                            return true;
-                        });
-                    };
-                });
+        var damageAmount = ParamKey.formula("amount", 0.0).alias("value").required();
+        var damageConvertRatio = ParamKey.formula("convert_ratio", 0.0).advanced();
+        var damageElement = ParamKey.damageType("element");
+        reg.effect("damage").describe("Deal typed damage through DamagePipeline")
+                .params(damageAmount, damageConvertRatio, damageElement, ParamKey.ref("convert_element", RefKinds.WEAVE_DAMAGE_TYPE).advanced()).shorthand("amount")
+                .bind((node, cctx) -> {
+            ParamReader pr = cctx.params(node.params());
+            BoundNumber<VarScope> bAmt = damageAmount.read(node.params(), cctx);
+            int defElem = cctx.defaultDamageTypeSlot();
+            BoundValue<Integer> elemVal = damageElement.read(node.params(), cctx);
+            boolean hasConv = pr.has("convert_element");
+            BoundValue<Integer> convVal = hasConv ? cctx.damageType(pr.raw("convert_element"), -1) : null;
+            BoundNumber<VarScope> bConv = hasConv ? damageConvertRatio.read(node.params(), cctx) : BoundNumber.zero();
+            String skillKey = cctx.skillId() != null ? cctx.skillId().asString() : "weave";
+            return CoreEffect.Damage.bind(bAmt, defElem, elemVal, convVal, bConv, skillKey);
 
-        bind(reg, "heal", "Restore health on target entities", (node, cctx) -> {
-            BoundNumber bAmt = cctx.number(node.params().getOrDefault("amount", node.params().get("value")), 0.0);
-            return (ctx, targets) -> {
-                double amt = Math.max(0.0, bAmt.eval(ctx.vars()));
-                if (amt <= 0.0) return 0;
-                return ctx.services().forEachEntity(targets, le -> {
-                    double max = RuntimeInvocation.maxHp(le);
-                    le.setHealth(Math.min(max, le.getHealth() + amt));
-                    return true;
-                });
-            };
         });
 
-        bind(reg, "lifesteal", "Heal actor by a fraction of event damage", (node, cctx) -> {
-            BoundNumber bRatio = cctx.number(node.params().getOrDefault("ratio", node.params().get("value")), 0.1);
+        var damageModFactor = ParamKey.formula("factor", 1.0).alias("value");
+        reg.effect("damage_mod").describe("Multiply event damage")
+                .params(damageModFactor).shorthand("factor")
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> factor = damageModFactor.read(node.params(), cctx);
+            return new CoreEffect.DamageMod(factor);
+        });
+        reg.effect("cancel").describe("Cancel the current event")
+                .bind((_, _) -> new CoreEffect.Cancel());
+
+        var healAmount = ParamKey.formula("amount", 0.0).alias("value");
+        reg.effect("heal").describe("Restore health on target entities")
+                .params(healAmount).shorthand("amount")
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bAmt = healAmount.read(node.params(), cctx);
+            return new CoreEffect.Heal(bAmt);
+        });
+
+        var lifestealRatio = ParamKey.formula("ratio", 0.1).alias("value");
+        reg.effect("lifesteal").describe("Heal actor by a fraction of event damage")
+                .params(lifestealRatio).shorthand("ratio")
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bRatio = lifestealRatio.read(node.params(), cctx);
             return (ctx, _) -> {
                 double heal = Math.max(0.0, ctx.eventDamage() * bRatio.eval(ctx.vars()));
                 if (heal <= 0.0) return 0;
@@ -175,95 +170,155 @@ public final class CombatEffects implements AutoCloseable {
             };
         });
 
-        bind(reg, "shield", "Grant absorption barrier to targets (with optional expiration duration)", (node, cctx) -> {
+        var shieldAmount = ParamKey.formula("amount", 4.0).alias("value");
+        var shieldMax = ParamKey.formula("max", 40.0);
+        var shieldDuration = ParamKey.ticks("duration", 100L);
+        reg.effect("shield").describe("Grant absorption barrier to targets (with optional expiration duration)")
+                .params(shieldAmount, shieldMax, shieldDuration).shorthand("amount")
+                .bind((node, cctx) -> {
             Map<String, Object> p = node.params();
-            BoundNumber bAmt = cctx.number(p.getOrDefault("amount", p.get("value")), 4.0);
-            BoundNumber bCap = cctx.number(p.get("max"), 40.0);
-            BoundNumber bDur = p.containsKey("duration") ? cctx.durationTicks(p.get("duration"), 100L) : null;
-            return (ctx, targets) -> {
-                double amt = Math.max(0.0, bAmt.eval(ctx.vars()));
-                double cap = Math.max(amt, bCap.eval(ctx.vars()));
-                long durTicks = bDur != null ? bDur.evalTicks(ctx.vars(), 20L) : 0L;
-                return ctx.services().forEachEntity(targets, le -> {
-                    double before = le.getAbsorptionAmount();
-                    double next = Math.min(cap, Math.max(before, amt));
-                    double added = Math.max(0.0, next - before);
-                    le.setAbsorptionAmount(next);
-                    if (durTicks > 0L && next > 0.0) {
-                        UUID eid = le.getUniqueId();
-                        long tok = shieldSeq.incrementAndGet();
-                        var shieldMap = activeShields.asMap();
-                        ShieldGrant prev = shieldMap.get(eid);
-                        double tracked = Math.min(next, (prev != null ? prev.granted() : 0.0) + added);
-                        if (tracked <= 0.0) tracked = Math.min(next, amt);
-                        ShieldGrant grant = new ShieldGrant(tok, tracked);
-                        shieldMap.put(eid, grant);
-                        ctx.services().scheduleEntityLater(le, durTicks, () -> {
-                            if (!shieldMap.remove(eid, grant)) return;
-                            if (!le.isValid() || le.isDead()) return;
-                            double cur = le.getAbsorptionAmount();
-                            if (cur > 0.0) {
-                                le.setAbsorptionAmount(Math.max(0.0, cur - grant.granted()));
-                            }
-                        }, () -> shieldMap.remove(eid, grant));
-                    }
-                    return true;
-                });
-            };
+            BoundNumber<VarScope> bAmt = shieldAmount.read(node.params(), cctx);
+            BoundNumber<VarScope> bCap = shieldMax.read(node.params(), cctx);
+            BoundNumber<VarScope> bDur = p.containsKey("duration") ? shieldDuration.read(node.params(), cctx) : null;
+            return new CoreEffect.Shield(bAmt, bCap, bDur, this::grantShield);
         });
 
-        bind(reg, "knockback", "Push target entities away from actor", (node, cctx) -> compileImpulse(node.params(), cctx, false));
-        bind(reg, "pull", "Pull target entities toward actor", (node, cctx) -> compileImpulse(node.params(), cctx, true));
+        var knockbackStrength = ParamKey.formula("strength", 0.5).alias("value");
+        reg.effect("knockback").describe("Push target entities away from actor")
+                .params(knockbackStrength).shorthand("strength")
+                .bind((node, cctx) -> new CoreEffect.Impulse(knockbackStrength.read(node.params(), cctx), false));
+        var pullStrength = ParamKey.formula("strength", 0.5).alias("value");
+        reg.effect("pull").describe("Pull target entities toward actor")
+                .params(pullStrength).shorthand("strength")
+                .bind((node, cctx) -> new CoreEffect.Impulse(pullStrength.read(node.params(), cctx), true));
 
-        bind(reg, "ignite", "Set target entities on fire", (node, cctx) -> {
-            BoundNumber bTicks = cctx.durationTicks(node.params().getOrDefault("duration", node.params().get("value")), 60L);
-            BoundNumber bMult = cctx.number(node.params().get("duration_multiplier"), 1.0).clamped(0.1, 10.0);
+        var igniteDuration = ParamKey.ticks("duration", 60L).alias("value");
+        var igniteDurationMultiplier = ParamKey.formula("duration_multiplier", 1.0, 0.1, 10.0).advanced();
+        reg.effect("ignite").describe("Set target entities on fire")
+                .params(igniteDuration, igniteDurationMultiplier).shorthand("duration")
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bTicks = igniteDuration.read(node.params(), cctx);
+            BoundNumber<VarScope> bMult = igniteDurationMultiplier.read(node.params(), cctx);
             return (ctx, targets) -> {
                 int ticks = Math.max(1, (int) Math.round(bTicks.evalTicks(ctx.vars(), 20L) * bMult.eval(ctx.vars())));
-                return ctx.services().forEachEntity(targets, le -> {
-                    if (!ctx.services().canDamageEntity(ctx.actor(), le)) return false;
-                    le.setFireTicks(Math.max(le.getFireTicks(), ticks));
-                    return true;
-                });
+                int size = targets.singleEntity != null ? 1 : targets.entities == null ? 0 : targets.entities.size();
+                int hits = 0;
+                Player actor = ctx.actor();
+                var services = ctx.services();
+                for (int i = 0; i < size; i++) {
+                    LivingEntity le = targets.singleEntity != null ? targets.singleEntity : targets.entities.get(i);
+                    if (CoreEffect.IS_FOLIA && !Bukkit.isOwnedByCurrentRegion(le)) {
+                        services.scheduleEntity(le, () -> {
+                            if (le.isValid() && !le.isDead() && services.canDamageEntity(actor, le)) {
+                                le.setFireTicks(Math.max(le.getFireTicks(), ticks));
+                            }
+                        });
+                        hits++;
+                    } else if (le.isValid() && !le.isDead() && services.canDamageEntity(actor, le)) {
+                        le.setFireTicks(Math.max(le.getFireTicks(), ticks));
+                        hits++;
+                    }
+                }
+                return hits;
             };
         });
 
-        bind(reg, "lightning", "Strike visual lightning on targets", (_, _) -> (ctx, targets) ->
-                ctx.services().forEachEntity(targets, le -> {
-                    if (!ctx.services().canDamageEntity(ctx.actor(), le)) return false;
+        reg.effect("lightning").describe("Strike visual lightning on targets")
+                .bind((_, _) -> (ctx, targets) -> {
+            int size = targets.singleEntity != null ? 1 : targets.entities == null ? 0 : targets.entities.size();
+            int hits = 0;
+            Player actor = ctx.actor();
+            var services = ctx.services();
+            for (int i = 0; i < size; i++) {
+                LivingEntity le = targets.singleEntity != null ? targets.singleEntity : targets.entities.get(i);
+                if (CoreEffect.IS_FOLIA && !Bukkit.isOwnedByCurrentRegion(le)) {
+                    services.scheduleEntity(le, () -> {
+                        if (le.isValid() && !le.isDead() && services.canDamageEntity(actor, le)) {
+                            le.getWorld().strikeLightningEffect(le.getLocation());
+                        }
+                    });
+                    hits++;
+                } else if (le.isValid() && !le.isDead() && services.canDamageEntity(actor, le)) {
                     le.getWorld().strikeLightningEffect(le.getLocation());
-                    return true;
-                }));
+                    hits++;
+                }
+            }
+            return hits;
+        });
 
-        bind(reg, "evoker_fangs", "Summon owned evoker fangs beneath targets", (_, _) -> (ctx, targets) ->
-                ctx.services().forEachEntity(targets, le -> {
-                    if (!ctx.services().canDamageEntity(ctx.actor(), le)) return false;
+        reg.effect("evoker_fangs").describe("Summon owned evoker fangs beneath targets")
+                .bind((_, _) -> (ctx, targets) -> {
+            int size = targets.singleEntity != null ? 1 : targets.entities == null ? 0 : targets.entities.size();
+            int hits = 0;
+            Player actor = ctx.actor();
+            var services = ctx.services();
+            for (int i = 0; i < size; i++) {
+                LivingEntity le = targets.singleEntity != null ? targets.singleEntity : targets.entities.get(i);
+                if (CoreEffect.IS_FOLIA && !Bukkit.isOwnedByCurrentRegion(le)) {
+                    services.scheduleEntity(le, () -> {
+                        if (le.isValid() && !le.isDead() && services.canDamageEntity(actor, le)) {
+                            EvokerFangs fangs = le.getWorld().spawn(le.getLocation(), EvokerFangs.class);
+                            fangs.setOwner(actor);
+                        }
+                    });
+                    hits++;
+                } else if (le.isValid() && !le.isDead() && services.canDamageEntity(actor, le)) {
                     EvokerFangs fangs = le.getWorld().spawn(le.getLocation(), EvokerFangs.class);
-                    fangs.setOwner(ctx.actor());
-                    return true;
-                }));
+                    fangs.setOwner(actor);
+                    hits++;
+                }
+            }
+            return hits;
+        });
 
-        bind(reg, "sonic_boom", "Emit sonic boom particle and deal typed damage", (node, cctx) -> {
+        var sonicBoomAmount = ParamKey.formula("amount", 8.0).alias("value", "damage");
+        reg.effect("sonic_boom").describe("Emit sonic boom particle and deal typed damage")
+                .params(sonicBoomAmount, ParamKey.ref("element", RefKinds.WEAVE_DAMAGE_TYPE)).shorthand("amount")
+                .bind((node, cctx) -> {
             ParamReader pr = cctx.params(node.params());
-            BoundNumber bAmt = pr.num("amount", "value", 8.0);
+            BoundNumber<VarScope> bAmt = sonicBoomAmount.read(node.params(), cctx);
             int trueSlot = cctx.damageTypeSlot("true");
             int fallbackElem = trueSlot >= 0 ? trueSlot : cctx.defaultDamageTypeSlot();
             BoundValue<Integer> elemVal = pr.damageType("element", fallbackElem);
+            int fixedElem = elemVal.isConstant() && elemVal.constantValue() != null ? elemVal.constantValue() : fallbackElem;
+            BoundValue<Integer> dynamicElem = elemVal.isConstant() ? null : elemVal;
             String skillKey = cctx.skillId() != null ? cctx.skillId().asString() : "weave";
             return (ctx, targets) -> {
                 double amt = Math.max(0.0, bAmt.eval(ctx.vars()));
-                Integer pSlot = elemVal.resolve(ctx);
-                int elem = pSlot != null ? pSlot : fallbackElem;
-                return ctx.services().forEachEntity(targets, le -> {
-                    if (!ctx.services().canDamageEntity(ctx.actor(), le)) return false;
-                    le.getWorld().spawnParticle(Particle.SONIC_BOOM, le.getEyeLocation(), 1);
-                    ctx.services().dealSkillDamage(ctx.actor(), le, amt, elem, -1, 0.0, skillKey, ctx.sourceTag());
-                    return true;
-                });
+                int elem = fixedElem;
+                if (dynamicElem != null) {
+                    Integer pSlot = dynamicElem.resolve(ctx);
+                    elem = pSlot != null ? pSlot : fallbackElem;
+                }
+                int finalElem = elem;
+                int size = targets.singleEntity != null ? 1 : targets.entities == null ? 0 : targets.entities.size();
+                int hits = 0;
+                Player actor = ctx.actor();
+                var services = ctx.services();
+                String sTag = ctx.sourceTag();
+                for (int i = 0; i < size; i++) {
+                    LivingEntity le = targets.singleEntity != null ? targets.singleEntity : targets.entities.get(i);
+                    if (CoreEffect.IS_FOLIA && !Bukkit.isOwnedByCurrentRegion(le)) {
+                        var fork = ctx.fork(ctx.triggerKey(), ctx.primaryEntity(), ctx.origin(), true);
+                        services.scheduleEntity(le, () -> {
+                            if (le.isValid() && !le.isDead() && services.canDamageEntity(actor, le)) {
+                                le.getWorld().spawnParticle(Particle.SONIC_BOOM, le.getEyeLocation(), 1);
+                                services.dealSkillDamage(fork, actor, le, amt, finalElem, -1, 0.0, skillKey, sTag);
+                            }
+                        });
+                        hits++;
+                    } else if (le.isValid() && !le.isDead() && services.canDamageEntity(actor, le)) {
+                        le.getWorld().spawnParticle(Particle.SONIC_BOOM, le.getEyeLocation(), 1);
+                        services.dealSkillDamage(ctx, actor, le, amt, finalElem, -1, 0.0, skillKey, sTag);
+                        hits++;
+                    }
+                }
+                return hits;
             };
         });
 
-        bind(reg, "swap_health", "Swap remaining health percentages between actor and primary target", (_, _) -> (ctx, targets) -> {
+        reg.effect("swap_health").describe("Swap remaining health percentages between actor and primary target")
+                .bind((_, _) -> (ctx, targets) -> {
             LivingEntity target = targets.singleEntity != null ? targets.singleEntity : ctx.primaryEntity();
             if (target == null || !target.isValid() || target.isDead() || target instanceof Boss) return 0;
             if (!Bukkit.isOwnedByCurrentRegion(target) || !ctx.services().canDamageEntity(ctx.actor(), target)) return 0;
@@ -276,11 +331,15 @@ public final class CombatEffects implements AutoCloseable {
             return 1;
         });
 
-        bind(reg, "deflect_projectiles", "Slow, reflect, or destroy nearby hostile projectiles", (node, cctx) -> {
+        var deflectProjectilesRadius = ParamKey.formula("radius", 4.5).alias("value");
+        var deflectProjectilesMode = ParamKey.enumOf("mode", DeflectMode.class, DeflectMode.SLOW);
+        reg.effect("deflect_projectiles").describe("Slow, reflect, or destroy nearby hostile projectiles")
+                .params(deflectProjectilesRadius, deflectProjectilesMode, ParamKey.raw("speed-multiplier", ParamType.FORMULA)).shorthand("radius")
+                .bind((node, cctx) -> {
             Map<String, Object> p = node.params();
-            BoundNumber bRad = cctx.number(p.getOrDefault("radius", p.get("value")), 4.5);
-            DeflectMode mode = DeflectMode.parse(String.valueOf(p.getOrDefault("mode", "slow")));
-            BoundNumber bMult = cctx.number(p.get("speed-multiplier"), mode.defaultSpeedMultiplier);
+            BoundNumber<VarScope> bRad = deflectProjectilesRadius.read(node.params(), cctx);
+            DeflectMode mode = deflectProjectilesMode.read(node.params(), cctx);
+            BoundNumber<VarScope> bMult = cctx.number(p.get("speed-multiplier"), mode.defaultSpeedMultiplier);
             return (ctx, _) -> {
                 Location center = ctx.origin() != null ? ctx.origin() : ctx.actor().getLocation();
                 if (center.getWorld() == null) return 0;
@@ -297,8 +356,11 @@ public final class CombatEffects implements AutoCloseable {
             };
         });
 
-        bind(reg, "disarm", "Force player target off held slot or weaken non-player mob", (node, cctx) -> {
-            BoundNumber bDur = cctx.durationTicks(node.params().get("duration"), 80L);
+        var disarmDuration = ParamKey.ticks("duration", 80L);
+        reg.effect("disarm").describe("Force player target off held slot or weaken non-player mob")
+                .params(disarmDuration)
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bDur = disarmDuration.read(node.params(), cctx);
             return (ctx, targets) -> {
                 int dur = (int) bDur.evalTicks(ctx.vars(), 20L);
                 return ctx.services().forEachEntity(targets, le -> {
@@ -325,10 +387,13 @@ public final class CombatEffects implements AutoCloseable {
             };
         });
 
-        bind(reg, "redirect_ally_damage", "Intercept a share of incoming ally damage onto actor", (node, cctx) -> {
-            Map<String, Object> p = node.params();
-            BoundNumber bRatio = cctx.number(p.getOrDefault("ratio", p.get("value")), 0.4);
-            BoundNumber bMit = cctx.number(p.get("mitigate"), 0.25);
+        var redirectAllyDamageRatio = ParamKey.formula("ratio", 0.4).alias("value");
+        var redirectAllyDamageMitigate = ParamKey.formula("mitigate", 0.25);
+        reg.effect("redirect_ally_damage").describe("Intercept a share of incoming ally damage onto actor")
+                .params(redirectAllyDamageRatio, redirectAllyDamageMitigate).shorthand("ratio")
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bRatio = redirectAllyDamageRatio.read(node.params(), cctx);
+            BoundNumber<VarScope> bMit = redirectAllyDamageMitigate.read(node.params(), cctx);
             return (ctx, _) -> {
                 if (ctx.eventDamage() <= 0.0) return 0;
                 double ratio = bRatio.evalClamped(ctx.vars(), 0.05, 0.9);
@@ -344,93 +409,134 @@ public final class CombatEffects implements AutoCloseable {
             };
         });
 
-        reg.registerEffect(new PrimitiveMetadata("launch_projectile", Category.EFFECT,
-                "Launch any native Paper Projectile entity resolved via RegistryKey.ENTITY_TYPE",
-                Map.of("projectile", ParamSchema.of("string", "Vanilla entity type key (e.g. wither_skull, fireball, wind_charge)", true),
-                        "speed", ParamSchema.of("string", "Velocity scalar", false),
-                        "charged", ParamSchema.of("boolean", "Charged state for wither_skull", false),
-                        "yield", ParamSchema.of("string", "Explosion yield for explosive projectiles", false),
-                        "gravity", ParamSchema.of("boolean", "Toggle projectile gravity", false)), true),
-                (node, cctx) -> {
-                    ParamReader pr = cctx.params(node.params());
-                    Object rawType = pr.raw("projectile", "value");
-                    BoundValue<Class<? extends Projectile>> projVal = cctx.value(rawType != null ? rawType : "arrow", null, CombatEffects::resolveProjectileClass);
-                    if (projVal.isConstant() && projVal.constantValue() == null) {
-                        return CompiledEffect.NOOP;
-                    }
-                    BoundNumber bSpeed = pr.num("speed", 1.3).clamped(0.1, 6.0);
-                    boolean charged = pr.bool("charged", false);
-                    boolean hasYield = pr.has("yield");
-                    BoundNumber bYield = pr.num("yield", 0.0);
-                    boolean hasGravity = pr.has("gravity");
-                    boolean gravity = pr.bool("gravity", true);
-                    return (ctx, _) -> {
-                        Class<? extends Projectile> projClass = projVal.resolve(ctx);
-                        if (projClass == null) return 0;
-                        double speed = bSpeed.eval(ctx.vars());
-                        Vector vel = ctx.actor().getEyeLocation().getDirection().normalize().multiply(speed);
-                        Projectile launched = ctx.actor().launchProjectile(projClass, vel);
-                        if (launched instanceof WitherSkull skull) {
-                            skull.setCharged(charged);
-                        }
-                        if (launched instanceof Explosive explosive && hasYield) {
-                            float yield = (float) Math.max(0.0, bYield.eval(ctx.vars()));
-                            explosive.setYield(yield);
-                            if (yield <= 0.0f) explosive.setIsIncendiary(false);
-                        }
-                        if (hasGravity) {
-                            launched.setGravity(gravity);
-                        }
-                        return 1;
-                    };
-                });
-
-        bind(reg, "pin_to_wall", "Drive target backward; slam & root if obstructed behind", (node, cctx) -> {
+        var launchProjectileSpeed = ParamKey.formula("speed", 1.3, 0.1, 6.0);
+        var launchProjectileCharged = ParamKey.bool("charged", false);
+        var launchProjectileYield = ParamKey.formula("yield", 0.0).advanced();
+        var launchProjectileGravity = ParamKey.bool("gravity", true).advanced();
+        reg.effect("launch_projectile").describe("Launch any native Paper Projectile entity resolved via RegistryKey.ENTITY_TYPE")
+                .params(launchProjectileSpeed, launchProjectileCharged, launchProjectileYield, launchProjectileGravity, ParamKey.raw("projectile", ParamType.ENTITY_SPEC).required()).shorthand("projectile")
+                .bind((node, cctx) -> {
             ParamReader pr = cctx.params(node.params());
-            BoundNumber bDmg = pr.num("damage", 6.0);
-            BoundNumber bRoot = pr.ticks("duration", 50L);
-            BoundNumber bPush = pr.num("push", 0.9).clamped(0.1, 3.0);
+            Object rawType = pr.raw("projectile", "value");
+            BoundValue<Class<? extends Projectile>> projVal = cctx.value(rawType != null ? rawType : "arrow", null, CombatEffects::resolveProjectileClass);
+            if (projVal.isConstant() && projVal.constantValue() == null) {
+                return CompiledEffect.NOOP;
+            }
+            BoundNumber<VarScope> bSpeed = launchProjectileSpeed.read(node.params(), cctx);
+            boolean charged = launchProjectileCharged.read(node.params(), cctx);
+            boolean hasYield = pr.has("yield");
+            BoundNumber<VarScope> bYield = launchProjectileYield.read(node.params(), cctx);
+            boolean hasGravity = pr.has("gravity");
+            boolean gravity = launchProjectileGravity.read(node.params(), cctx);
+            return (ctx, _) -> {
+                Class<? extends Projectile> projClass = projVal.resolve(ctx);
+                if (projClass == null) return 0;
+                double speed = bSpeed.eval(ctx.vars());
+                Vector vel = ctx.actor().getEyeLocation().getDirection().normalize().multiply(speed);
+                Projectile launched = ctx.actor().launchProjectile(projClass, vel);
+                if (launched instanceof WitherSkull skull) {
+                    skull.setCharged(charged);
+                }
+                if (launched instanceof Explosive explosive && hasYield) {
+                    float yield = (float) Math.max(0.0, bYield.eval(ctx.vars()));
+                    explosive.setYield(yield);
+                    if (yield <= 0.0f) explosive.setIsIncendiary(false);
+                }
+                if (hasGravity) {
+                    launched.setGravity(gravity);
+                }
+                return 1;
+            };
+
+        });
+
+        var pinToWallDamage = ParamKey.formula("damage", 6.0);
+        var pinToWallDuration = ParamKey.ticks("duration", 50L);
+        var pinToWallPush = ParamKey.formula("push", 0.9, 0.1, 3.0);
+        var pinToWallElement = ParamKey.damageType("element");
+        reg.effect("pin_to_wall").describe("Drive target backward; slam & root if obstructed behind")
+                .params(pinToWallDamage, pinToWallDuration, pinToWallPush, pinToWallElement)
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bDmg = pinToWallDamage.read(node.params(), cctx);
+            BoundNumber<VarScope> bRoot = pinToWallDuration.read(node.params(), cctx);
+            BoundNumber<VarScope> bPush = pinToWallPush.read(node.params(), cctx);
             int defElem = cctx.defaultDamageTypeSlot();
-            BoundValue<Integer> elemVal = pr.damageType("element", defElem);
+            BoundValue<Integer> elemVal = pinToWallElement.read(node.params(), cctx);
+            int fixedElem = elemVal.isConstant() && elemVal.constantValue() != null ? elemVal.constantValue() : defElem;
+            BoundValue<Integer> dynamicElem = elemVal.isConstant() ? null : elemVal;
             String skillKey = cctx.skillId() != null ? cctx.skillId().asString() : "weave";
             return (ctx, targets) -> {
                 double dmg = bDmg.eval(ctx.vars());
                 int root = (int) bRoot.evalTicks(ctx.vars(), 20L);
                 double push = bPush.eval(ctx.vars());
-                Integer pSlot = elemVal.resolve(ctx);
-                int elem = pSlot != null ? pSlot : defElem;
+                int elem = fixedElem;
+                if (dynamicElem != null) {
+                    Integer pSlot = dynamicElem.resolve(ctx);
+                    elem = pSlot != null ? pSlot : defElem;
+                }
+                int finalElem = elem;
                 Location actorLoc = ctx.origin() != null ? ctx.origin() : ctx.actor().getLocation();
                 Vector dir = actorLoc.getDirection().setY(0.1).normalize();
                 Player actor = ctx.actor();
+                var services = ctx.services();
                 String sTag = ctx.sourceTag();
-                return ctx.services().forEachEntity(targets, le -> {
-                    Location behind = le.getLocation().add(dir.getX() * 1.4, dir.getY() * 1.4, dir.getZ() * 1.4);
-                    if (behind.getBlock().getType().isSolid() || behind.clone().add(0, 1, 0).getBlock().getType().isSolid()) {
-                        boolean canDmg = ctx.services().canDamageEntity(actor, le);
-                        if (!canDmg && !ctx.services().canKnockbackEntity(actor, le)) return false;
-                        le.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, root, 6, false, true, true));
-                        if (dmg > 0.0 && canDmg) {
-                            ctx.services().dealSkillDamage(actor, le, dmg, elem, -1, 0.0, skillKey, sTag);
+                int size = targets.singleEntity != null ? 1 : targets.entities == null ? 0 : targets.entities.size();
+                int hits = 0;
+                for (int i = 0; i < size; i++) {
+                    LivingEntity le = targets.singleEntity != null ? targets.singleEntity : targets.entities.get(i);
+                    if (CoreEffect.IS_FOLIA && !Bukkit.isOwnedByCurrentRegion(le)) {
+                        var fork = ctx.fork(ctx.triggerKey(), ctx.primaryEntity(), ctx.origin(), true);
+                        Vector dirCopy = dir.clone();
+                        services.scheduleEntity(le, () -> {
+                            if (!le.isValid() || le.isDead()) return;
+                            Location behind = le.getLocation().add(dirCopy.getX() * 1.4, dirCopy.getY() * 1.4, dirCopy.getZ() * 1.4);
+                            if (behind.getBlock().getType().isSolid() || behind.clone().add(0, 1, 0).getBlock().getType().isSolid()) {
+                                boolean canDmg = services.canDamageEntity(actor, le);
+                                if (!canDmg && !services.canKnockbackEntity(actor, le)) return;
+                                le.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, root, 6, false, true, true));
+                                if (dmg > 0.0 && canDmg) {
+                                    services.dealSkillDamage(fork, actor, le, dmg, finalElem, -1, 0.0, skillKey, sTag);
+                                }
+                            } else if (services.canKnockbackEntity(actor, le)) {
+                                le.setVelocity(dirCopy.clone().multiply(push));
+                            }
+                        });
+                        hits++;
+                    } else if (le.isValid() && !le.isDead()) {
+                        Location behind = le.getLocation().add(dir.getX() * 1.4, dir.getY() * 1.4, dir.getZ() * 1.4);
+                        if (behind.getBlock().getType().isSolid() || behind.clone().add(0, 1, 0).getBlock().getType().isSolid()) {
+                            boolean canDmg = services.canDamageEntity(actor, le);
+                            if (!canDmg && !services.canKnockbackEntity(actor, le)) continue;
+                            le.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, root, 6, false, true, true));
+                            if (dmg > 0.0 && canDmg) {
+                                services.dealSkillDamage(ctx, actor, le, dmg, finalElem, -1, 0.0, skillKey, sTag);
+                            }
+                            hits++;
+                        } else if (services.canKnockbackEntity(actor, le)) {
+                            le.setVelocity(dir.clone().multiply(push));
+                            hits++;
                         }
-                        return true;
                     }
-                    if (ctx.services().canKnockbackEntity(actor, le)) {
-                        le.setVelocity(dir.clone().multiply(push));
-                        return true;
-                    }
-                    return false;
-                });
+                }
+                return hits;
             };
         });
 
-        bind(reg, "absorb_with_resource", "Absorb incoming event damage using a dense resource slot", (node, cctx) -> {
+        var absorbWithResourceRatio = ParamKey.formula("ratio", 2.0, 0.05, 100.0);
+        var absorbWithResourcePauseRegen = ParamKey.millis("pause-regen", 0L).advanced();
+        var absorbWithResourceClearTag = ParamKey.string("clear-tag", "").advanced();
+        var absorbWithResourceStopToggleIfEmpty = ParamKey.bool("stop-toggle-if-empty", false).advanced();
+        var resourceKey = ParamKey.resource("resource", "mana");
+        reg.effect("absorb_with_resource").describe("Absorb incoming event damage using a dense resource slot")
+                .params(absorbWithResourceRatio, absorbWithResourcePauseRegen, absorbWithResourceClearTag, absorbWithResourceStopToggleIfEmpty, resourceKey)
+                .bind((node, cctx) -> {
             ParamReader pr = cctx.params(node.params());
-            int resSlot = cctx.resourceSlot(pr.str("resource", "mana"));
+            int resSlot = resourceKey.read(node.params(), cctx);
             if (resSlot < 0) return CompiledEffect.NOOP;
-            BoundNumber bRatio = pr.num("ratio", 2.0).clamped(0.05, 100.0);
-            BoundNumber bPauseMs = pr.has("pause-regen") ? pr.millis("pause-regen", 0L) : BoundNumber.ZERO;
-            CompiledTag clearTag = pr.has("clear-tag") ? pr.tag(pr.str("clear-tag", "")) : null;
-            boolean stopToggleIfEmpty = pr.bool("stop-toggle-if-empty", false);
+            BoundNumber<VarScope> bRatio = absorbWithResourceRatio.read(node.params(), cctx);
+            BoundNumber<VarScope> bPauseMs = pr.has("pause-regen") ? absorbWithResourcePauseRegen.read(node.params(), cctx) : BoundNumber.zero();
+            CompiledTag clearTag = pr.has("clear-tag") ? pr.tag(absorbWithResourceClearTag.read(node.params(), cctx)) : null;
+            boolean stopToggleIfEmpty = absorbWithResourceStopToggleIfEmpty.read(node.params(), cctx);
             WeaveKey skillId = cctx.skillId();
             return (ctx, _) -> {
                 double dmg = ctx.eventDamage();
@@ -456,13 +562,18 @@ public final class CombatEffects implements AutoCloseable {
             };
         });
 
-        bind(reg, "boost_projectile_by_resource", "Spend resource scaled by bow force to boost arrow damage", (node, cctx) -> {
+        var boostProjectileByResourceMaxCost = ParamKey.formula("max-cost", 10.0, 0.0, 10_000.0);
+        var boostProjectileByResourceBonusPerUnit = ParamKey.formula("bonus-per-unit", 0.03, 0.0, 10.0);
+        var boostProjectileByResourcePauseRegen = ParamKey.millis("pause-regen", 0L).advanced();
+        reg.effect("boost_projectile_by_resource").describe("Spend resource scaled by bow force to boost arrow damage")
+                .params(boostProjectileByResourceMaxCost, boostProjectileByResourceBonusPerUnit, boostProjectileByResourcePauseRegen, resourceKey)
+                .bind((node, cctx) -> {
             ParamReader pr = cctx.params(node.params());
-            int resSlot = cctx.resourceSlot(pr.str("resource", "mana"));
+            int resSlot = resourceKey.read(node.params(), cctx);
             if (resSlot < 0) return CompiledEffect.NOOP;
-            BoundNumber bMaxCost = pr.num("max-cost", 10.0).clamped(0.0, 10_000.0);
-            BoundNumber bBonusPerUnit = pr.num("bonus-per-unit", 0.03).clamped(0.0, 10.0);
-            BoundNumber bPauseMs = pr.has("pause-regen") ? pr.millis("pause-regen", 0L) : BoundNumber.ZERO;
+            BoundNumber<VarScope> bMaxCost = boostProjectileByResourceMaxCost.read(node.params(), cctx);
+            BoundNumber<VarScope> bBonusPerUnit = boostProjectileByResourceBonusPerUnit.read(node.params(), cctx);
+            BoundNumber<VarScope> bPauseMs = pr.has("pause-regen") ? boostProjectileByResourcePauseRegen.read(node.params(), cctx) : BoundNumber.zero();
             return (ctx, _) -> {
                 if (!(ctx.rawEvent() instanceof EntityShootBowEvent bowEvent)) return 0;
                 if (!(bowEvent.getProjectile() instanceof AbstractArrow arrow)) return 0;
@@ -478,8 +589,11 @@ public final class CombatEffects implements AutoCloseable {
             };
         });
 
-        bind(reg, "damage_armor", "Apply extra durability damage to equipped armor pieces via Paper native API", (node, cctx) -> {
-            BoundNumber bAmt = cctx.number(node.params().getOrDefault("amount", node.params().get("value")), 1.0);
+        var damageArmorAmount = ParamKey.formula("amount", 1.0).alias("value");
+        reg.effect("damage_armor").describe("Apply extra durability damage to equipped armor pieces via Paper native API")
+                .params(damageArmorAmount).shorthand("amount")
+                .bind((node, cctx) -> {
+            BoundNumber<VarScope> bAmt = damageArmorAmount.read(node.params(), cctx);
             return (ctx, targets) -> {
                 int amt = bAmt.evalInt(ctx.vars(), 1, 1000);
                 Player actor = ctx.actor();
@@ -500,9 +614,11 @@ public final class CombatEffects implements AutoCloseable {
             };
         });
 
-        bind(reg, "cancel_knockback", "Suppress incoming knockback for a brief timing window", (node, cctx) -> {
+        reg.effect("cancel_knockback").describe("Suppress incoming knockback for a brief timing window")
+                .params(ParamKey.raw("duration", ParamType.DURATION))
+                .bind((node, cctx) -> {
             Object rawDur = node.params().get("duration");
-            BoundNumber bMs = rawDur != null ? cctx.durationMillis(rawDur, 100L) : BoundNumber.constant(100L);
+            BoundNumber<VarScope> bMs = rawDur != null ? cctx.durationMillis(rawDur, 100L) : BoundNumber.constant(100L);
             return (ctx, _) -> {
                 long ms = bMs.evalMillis(ctx.vars(), 50L);
                 ctx.services().grantKnockbackImmunity(ctx.actor().getUniqueId(), ms);
@@ -511,26 +627,32 @@ public final class CombatEffects implements AutoCloseable {
         });
     }
 
-    private static CompiledEffect compileImpulse(Map<String, Object> p, com.aether.weave.api.spi.StrandRuntime.CompileContext cctx, boolean pull) {
-        BoundNumber bStrength = cctx.number(p.getOrDefault("strength", p.get("value")), 0.5);
-        return (ctx, targets) -> {
-            double strength = bStrength.eval(ctx.vars());
-            double sign = pull ? -strength : strength;
-            Location actorLoc = ctx.actor().getLocation();
-            Vector originVec = actorLoc.toVector();
-            Vector fallbackDir = actorLoc.getDirection();
-            Player actor = ctx.actor();
-            return ctx.services().forEachEntity(targets, le -> {
-                if (!ctx.services().canKnockbackEntity(actor, le)) return false;
-                Vector diff = le.getLocation().toVector().subtract(originVec);
-                if (diff.lengthSquared() < 0.001) diff = fallbackDir.clone();
-                diff.normalize().multiply(sign);
-                diff.setY(Math.max(diff.getY(), 0.2));
-                le.setVelocity(le.getVelocity().add(diff));
-                return true;
-            });
-        };
+    private void grantShield(com.aether.weave.api.spi.StrandRuntime.WeaveServices services,
+                             org.bukkit.entity.LivingEntity le, double amt, double cap, long durTicks) {
+        double before = le.getAbsorptionAmount();
+        double next = Math.min(cap, Math.max(before, amt));
+        double added = Math.max(0.0, next - before);
+        le.setAbsorptionAmount(next);
+        if (durTicks > 0L && next > 0.0) {
+            UUID eid = le.getUniqueId();
+            long tok = shieldSeq.incrementAndGet();
+            var shieldMap = activeShields.asMap();
+            ShieldGrant prev = shieldMap.get(eid);
+            double tracked = Math.min(next, (prev != null ? prev.granted() : 0.0) + added);
+            if (tracked <= 0.0) tracked = Math.min(next, amt);
+            ShieldGrant grant = new ShieldGrant(tok, tracked);
+            shieldMap.put(eid, grant);
+            services.scheduleEntityLater(le, durTicks, () -> {
+                if (!shieldMap.remove(eid, grant)) return;
+                if (!le.isValid() || le.isDead()) return;
+                double cur = le.getAbsorptionAmount();
+                if (cur > 0.0) {
+                    le.setAbsorptionAmount(Math.max(0.0, cur - grant.granted()));
+                }
+            }, () -> shieldMap.remove(eid, grant));
+        }
     }
+
 
     @SuppressWarnings("unchecked")
     private static @org.jetbrains.annotations.Nullable Class<? extends Projectile> resolveProjectileClass(String raw) {
@@ -542,7 +664,4 @@ public final class CombatEffects implements AutoCloseable {
         return (entClass != null && Projectile.class.isAssignableFrom(entClass)) ? (Class<? extends Projectile>) entClass : null;
     }
 
-    private static void bind(StrandRegistry reg, String id, String desc, EffectCompiler compiler) {
-        reg.registerEffect(PrimitiveMetadata.simple(Category.EFFECT, id, desc, true), compiler);
-    }
 }

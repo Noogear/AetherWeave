@@ -1,7 +1,7 @@
 package com.aether.weave.api.model;
 
 import com.aether.weave.api.WeaveKey;
-import com.aether.weave.api.tag.WeaveTag;
+import com.aether.runtime.tag.HierarchicalTag;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Collections;
@@ -17,7 +17,7 @@ public record SkillDefinition(
         WeaveKey id,
         WeaveKey disciplineId,
         DisplayMeta display,
-        Set<WeaveTag> tags,
+        Set<HierarchicalTag> tags,
         int priority,
         Set<String> disableWorlds,
         Map<String, VarSpec> vars,

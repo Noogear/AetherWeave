@@ -1,103 +1,52 @@
 package com.aether.weave.plugin.runtime.triggers;
 
+import com.aether.item.VanillaSmeltResolver;
+import com.aether.protection.sandbox.TempBlockService;
 import com.aether.runtime.scheduler.AetherScheduler;
+import com.aether.runtime.slot.IndexTable;
 import com.aether.runtime.spatial.AsyncSpatialEngine;
 import com.aether.runtime.spatial.PlayerPose;
+import com.aether.trigger.filter.PlacedBlockTracker;
 import com.aether.weave.api.spi.StrandRuntime.TriggerPayload;
 import com.aether.weave.api.spi.StrandRuntime.TriggerSink;
-import com.aether.weave.api.spi.BoundValues.CompiledTag;
-import com.aether.weave.api.tag.WeaveTag;
-import com.aether.weave.engine.combat.DamagePipeline;
-import com.aether.weave.engine.compile.SlotTables;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.runtime.CompiledPlayerWeave;
 import com.aether.weave.plugin.runtime.ChargeStateMachine;
 import com.aether.weave.plugin.runtime.EventSubscriptionHub;
 import com.aether.weave.plugin.runtime.HostWeaveServices;
 import com.aether.weave.plugin.runtime.MidairJumpGuard;
-import com.aether.weave.plugin.runtime.VanillaSmeltResolver;
 import com.aether.weave.plugin.runtime.WeavePlayerManager;
-import com.aether.trigger.filter.PlacedBlockTracker;
-import com.aether.protection.sandbox.TempBlockService;
 import com.aether.weave.plugin.sandbox.WorldSandboxService;
 import com.destroystokyo.paper.event.player.PlayerJumpEvent;
-import io.papermc.paper.event.entity.EntityKnockbackEvent;
-import io.papermc.paper.registry.RegistryAccess;
-import io.papermc.paper.registry.RegistryKey;
-import io.papermc.paper.registry.TypedKey;
-import io.papermc.paper.registry.keys.tags.EnchantmentTagKeys;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
-import org.bukkit.Location;
 import org.bukkit.Material;
-import org.bukkit.NamespacedKey;
-import org.bukkit.Particle;
 import org.bukkit.block.Block;
 import org.bukkit.block.TileState;
 import org.bukkit.block.data.Ageable;
 import org.bukkit.block.data.Levelled;
-import org.bukkit.enchantments.Enchantment;
-import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
-import org.bukkit.entity.Projectile;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockDamageEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
-import org.bukkit.event.enchantment.EnchantItemEvent;
-import org.bukkit.event.enchantment.PrepareItemEnchantEvent;
-import org.bukkit.event.entity.CreatureSpawnEvent;
-import org.bukkit.event.entity.EntityDamageByEntityEvent;
-import org.bukkit.event.entity.EntityDamageEvent;
-import org.bukkit.event.entity.EntityDeathEvent;
-import org.bukkit.event.entity.EntityShootBowEvent;
-import org.bukkit.event.entity.FoodLevelChangeEvent;
-import org.bukkit.event.entity.LingeringPotionSplashEvent;
-import org.bukkit.event.entity.PlayerDeathEvent;
-import org.bukkit.event.entity.PotionSplashEvent;
-import org.bukkit.event.entity.ProjectileHitEvent;
-import org.bukkit.event.entity.ProjectileLaunchEvent;
-import org.bukkit.event.inventory.ClickType;
-import org.bukkit.event.inventory.InventoryAction;
-import org.bukkit.event.inventory.InventoryClickEvent;
-import org.bukkit.event.inventory.PrepareAnvilEvent;
-import org.bukkit.event.inventory.PrepareGrindstoneEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
-import org.bukkit.event.player.PlayerExpChangeEvent;
-import org.bukkit.event.player.PlayerFishEvent;
 import org.bukkit.event.player.PlayerGameModeChangeEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
-import org.bukkit.event.player.PlayerItemConsumeEvent;
-import org.bukkit.event.player.PlayerItemDamageEvent;
 import org.bukkit.event.player.PlayerItemHeldEvent;
 import org.bukkit.event.player.PlayerSwapHandItemsEvent;
 import org.bukkit.event.player.PlayerToggleFlightEvent;
 import org.bukkit.event.player.PlayerToggleSneakEvent;
-import org.bukkit.inventory.AnvilInventory;
 import org.bukkit.inventory.EquipmentSlot;
-import org.bukkit.inventory.GrindstoneInventory;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.inventory.PlayerInventory;
-import org.bukkit.inventory.meta.Damageable;
-import org.bukkit.inventory.meta.EnchantmentStorageMeta;
-import org.bukkit.inventory.meta.PotionMeta;
-import org.bukkit.inventory.view.AnvilView;
-import org.bukkit.persistence.PersistentDataType;
-import org.bukkit.potion.PotionType;
 import org.bukkit.plugin.Plugin;
-import org.bukkit.potion.PotionEffect;
-import org.bukkit.potion.PotionEffectType;
 
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Supplier;
 
 /**
@@ -105,8 +54,8 @@ import java.util.function.Supplier;
  *
  * <ul>
  *   <li>Every Bukkit event class registers strictly when at least one trigger it feeds is active in the snapshot;</li>
- *   <li>{@link EntityDamageEvent} and {@link EntityDamageByEntityEvent} merge into a single Bukkit registration whenever both apply;</li>
- *   <li>{@code CreatureSpawnEvent} binds strictly when {@code ignore-spawner} is used (no high-frequency redstone hooks);</li>
+ *   <li>{@link org.bukkit.event.entity.EntityDamageEvent} and {@link org.bukkit.event.entity.EntityDamageByEntityEvent} merge into a single Bukkit registration whenever both apply;</li>
+ *   <li>Spawner mob detection delegates directly to Paper's native spawn reason via {@link com.aether.trigger.filter.SpawnerEntityTracker};</li>
  *   <li>Movement and {@code midair_jump} re-arming subscribe off-thread via {@link AsyncSpatialEngine} (zero {@code PlayerMoveEvent});</li>
  *   <li>Every handler exits in O(1) via {@link EventSubscriptionHub#hasDemand(int)} and reuses pooled {@link TriggerPayload}s.</li>
  * </ul>
@@ -128,7 +77,6 @@ public final class BuiltinTriggerChannels {
     private final ChargeStateMachine chargeMachine;
     private final MidairJumpGuard midairGuard;
     private final Supplier<WeaveRegistrySnapshot> snapshotSupplier;
-    private final NamespacedKey spawnerKey;
     private final CombatTriggerChannels combatChannels;
     private final WorldMiscTriggerChannels miscChannels;
     private final ConcurrentHashMap<UUID, Long> lastSneakMs = new ConcurrentHashMap<>();
@@ -158,8 +106,7 @@ public final class BuiltinTriggerChannels {
         this.chargeMachine = chargeMachine;
         this.midairGuard = midairGuard;
         this.snapshotSupplier = snapshotSupplier;
-        this.spawnerKey = new NamespacedKey(plugin, "spawner_mob");
-        this.combatChannels = new CombatTriggerChannels(plugin, services, players, worldSandbox, chargeMachine, snapshotSupplier, spawnerKey);
+        this.combatChannels = new CombatTriggerChannels(plugin, services, players, worldSandbox, chargeMachine, snapshotSupplier);
         this.miscChannels = new WorldMiscTriggerChannels(plugin);
     }
 
@@ -176,7 +123,7 @@ public final class BuiltinTriggerChannels {
     public void stageInto(EventSubscriptionHub hub, WeaveRegistrySnapshot snap, TriggerSink sink) {
         clearTransientState();
         Set<String> active = snap.activeTriggerKeys();
-        SlotTables.IndexTable trig = snap.slots().triggers();
+        IndexTable trig = snap.slots().triggers();
 
         combatChannels.stageCombat(hub, snap, active, trig, sink);
         combatChannels.stageProjectiles(hub, active, trig, sink);
@@ -186,7 +133,7 @@ public final class BuiltinTriggerChannels {
         miscChannels.stageMisc(hub, active, trig, sink);
     }
 
-    private void stageBlocks(EventSubscriptionHub hub, WeaveRegistrySnapshot snap, Set<String> active, SlotTables.IndexTable trig, TriggerSink sink) {
+    private void stageBlocks(EventSubscriptionHub hub, WeaveRegistrySnapshot snap, Set<String> active, IndexTable trig, TriggerSink sink) {
         boolean aBreak = active.contains("block_break");
         boolean aHarvest = active.contains("harvest");
         if (aBreak || aHarvest) {
@@ -265,7 +212,7 @@ public final class BuiltinTriggerChannels {
         }
     }
 
-    private void stageInputs(EventSubscriptionHub hub, WeaveRegistrySnapshot snap, Set<String> active, SlotTables.IndexTable trig, TriggerSink sink) {
+    private void stageInputs(EventSubscriptionHub hub, WeaveRegistrySnapshot snap, Set<String> active, IndexTable trig, TriggerSink sink) {
         boolean aRc = active.contains("right_click"), aSrc = active.contains("shift_right_click");
         boolean aLc = active.contains("left_click"), aSlc = active.contains("shift_left_click");
         boolean aInt = active.contains("interact"), aComp = active.contains("compost");
@@ -409,7 +356,7 @@ public final class BuiltinTriggerChannels {
                 chargeMachine.cancel(event.getPlayer(), true));
     }
 
-    private void stageMovement(EventSubscriptionHub hub, WeaveRegistrySnapshot snap, Set<String> active, SlotTables.IndexTable trig, TriggerSink sink) {
+    private void stageMovement(EventSubscriptionHub hub, WeaveRegistrySnapshot snap, Set<String> active, IndexTable trig, TriggerSink sink) {
         if (active.contains("jump")) {
             int slot = trig.slotOf("jump");
             hub.subscribe(PlayerJumpEvent.class, EventPriority.MONITOR, true, event -> {
@@ -504,10 +451,6 @@ public final class BuiltinTriggerChannels {
         var session = players.session(playerId);
         CompiledPlayerWeave weave = session != null ? session.compiled() : null;
         return weave != null && weave.hasTriggerSlot(moveSlot);
-    }
-
-    private static void dispatchSimple(Player player, String key, int slot, org.bukkit.event.Event raw, TriggerSink sink) {
-        WorldMiscTriggerChannels.dispatchSimple(player, key, slot, raw, sink);
     }
 
     private static boolean isValidCompostAction(PlayerInteractEvent event) {

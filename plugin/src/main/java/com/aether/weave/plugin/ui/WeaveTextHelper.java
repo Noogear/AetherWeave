@@ -3,6 +3,7 @@ package com.aether.weave.plugin.ui;
 import com.aether.config.paper.MessageBundle;
 import com.aether.item.CustomItemRegistry;
 import com.aether.item.GuiItemSpec;
+import com.aether.item.IconPrototypeCache;
 import com.aether.packet.PacketItemFactory;
 import com.aether.text.AetherText;
 import com.aether.text.placeholder.CompiledPlaceholderTemplate;
@@ -122,8 +123,10 @@ public final class WeaveTextHelper {
         return buildBukkitIcon(display, viewer, null);
     }
 
-    public static ItemStack buildBukkitIcon(DisplayMeta display, @Nullable Player viewer, @Nullable WeaveIconCache cache) {
-        return cache != null ? cache.buildBukkitIcon(display) : WeaveIconCache.buildUncached(display);
+    public static ItemStack buildBukkitIcon(DisplayMeta display, @Nullable Player viewer, @Nullable IconPrototypeCache cache) {
+        return cache != null
+                ? cache.buildBukkitIcon(display.icon(), display.glow(), display.customModelData())
+                : IconPrototypeCache.buildUncached(display.icon(), display.glow(), display.customModelData());
     }
 
     public static com.github.retrooper.packetevents.protocol.item.ItemStack buildPacketIcon(
@@ -138,7 +141,7 @@ public final class WeaveTextHelper {
             PacketItemFactory itemFactory,
             DisplayMeta display,
             @Nullable Player viewer,
-            @Nullable WeaveIconCache iconCache
+            @Nullable IconPrototypeCache iconCache
     ) {
         if (CustomItemRegistry.hasPrefix(display.icon())) {
             if (iconCache != null) {

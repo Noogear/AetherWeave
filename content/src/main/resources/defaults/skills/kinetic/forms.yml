@@ -13,7 +13,7 @@ skills:
       cd: "max(1.5s, 4s - level * 0.4s)"
       target: attacker
       do:
-        - damage: { amount: dmg, element: physical, source-tag: skill.kinetic.riposte }
+        - damage: { amount: dmg, element: physical }
         - knockback: 0.65
         - potion: "weakness 1 3s"
         - to: self
@@ -37,7 +37,7 @@ skills:
       cost: { stamina: 16, refund-on-miss: true }
       delivery: { type: beam, range: range, pierce: 3, particle: SWEEP_ATTACK }
       do:
-        - damage: { amount: dmg, element: physical, source-tag: skill.kinetic.crescent }
+        - damage: { amount: dmg, element: physical }
         - knockback: 0.35
       vfx: [{ ref: crimson_ring }]
 
@@ -61,7 +61,7 @@ skills:
       do:
         - to: { type: ground-sphere, radius: rad, team: enemy, max: 10 }
           run:
-            - damage: { amount: dmg, element: physical, source-tag: skill.kinetic.meteor }
+            - damage: { amount: dmg, element: physical }
             - knockback: 0.6
       vfx: [{ ref: earth_smash }]
 
@@ -115,7 +115,7 @@ skills:
       target: victim
       do:
         - pin-to-wall: { force: 1.1, duration: "2s" }
-        - damage: { amount: dmg, element: physical, source-tag: skill.kinetic.impale }
+        - damage: { amount: dmg, element: physical }
 
   wind_step:
     name: "<#38bdf8>疾风二段跃</#38bdf8>"

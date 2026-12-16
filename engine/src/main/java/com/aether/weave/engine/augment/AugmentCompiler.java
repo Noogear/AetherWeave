@@ -4,7 +4,7 @@ import com.aether.weave.api.model.BehaviorSpec;
 import com.aether.weave.api.model.DomainDefinitions.AugmentDefinition;
 import com.aether.weave.api.model.SkillDefinition;
 import com.aether.weave.api.model.WeaveSpecs.*;
-import com.aether.weave.api.tag.WeaveTag;
+import com.aether.runtime.tag.HierarchicalTag;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -70,19 +70,19 @@ public final class AugmentCompiler {
             AugmentDefinition candidate,
             List<AugmentDefinition> alreadySocketed
     ) {
-        Set<WeaveTag> skillTags = skill.tags();
+        Set<HierarchicalTag> skillTags = skill.tags();
         // Every required compatible-tag must be matched by at least one skill tag (prefix hierarchy)
-        for (WeaveTag req : candidate.compatibleTags()) {
+        for (HierarchicalTag req : candidate.compatibleTags()) {
             boolean matched = false;
-            for (WeaveTag st : skillTags) {
+            for (HierarchicalTag st : skillTags) {
                 if (st.matches(req)) { matched = true; break; }
             }
             if (!matched) {
                 return CompatibilityResult.fail("augment.incompatible-tag", Map.of("tag", req.value()));
             }
         }
-        for (WeaveTag ban : candidate.incompatibleTags()) {
-            for (WeaveTag st : skillTags) {
+        for (HierarchicalTag ban : candidate.incompatibleTags()) {
+            for (HierarchicalTag st : skillTags) {
                 if (st.matches(ban)) {
                     return CompatibilityResult.fail("augment.forbidden-tag", Map.of("tag", ban.value()));
                 }
@@ -234,7 +234,7 @@ public final class AugmentCompiler {
 
         return new BehaviorSpec(
                 base.id(), base.minLevel(), base.maxLevel(), base.priority(),
-                base.maxChainDepth(), base.sourceTag(), base.module(), base.trigger(),
+                base.maxChainDepth(), base.sourceTag(), base.allowSelfReentry(), base.module(), base.trigger(),
                 base.when(), base.antiAbuse(), base.count(), cd, cost, base.modifiers(),
                 delivery, targeter, effects, cues,
                 rewriteEffects(base.onStart(), sum),

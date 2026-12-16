@@ -1,19 +1,21 @@
 package com.aether.weave.plugin.runtime.primitives;
 
+import com.aether.math.bound.BoundNumber;
 import com.aether.weave.api.model.WeaveSpecs.TargeterSpec;
-import com.aether.weave.api.spi.BoundNumber;
 import com.aether.weave.api.spi.BoundValues.CompiledTag;
+import com.aether.weave.api.spi.StrandRuntime.VarScope;
 import com.aether.weave.api.spi.BoundValues.TargetSort;
 import com.aether.weave.api.spi.BoundValues.TeamFilter;
 import com.aether.weave.api.spi.ParamReader;
-import com.aether.weave.api.spi.PrimitiveMetadata;
-import com.aether.weave.api.spi.PrimitiveMetadata.Category;
+import com.aether.weave.api.spi.ParamKey;
+import com.aether.action.meta.ParamType;
 import com.aether.weave.api.spi.PrimitiveMetadata.StrandRegistry;
 import com.aether.weave.api.spi.StrandRuntime.CompileContext;
 import com.aether.weave.api.spi.StrandRuntime.CompiledTargeter;
 import com.aether.weave.api.spi.StrandRuntime.TargetSet;
 import com.aether.weave.api.spi.StrandRuntime.TargeterCompiler;
 import com.aether.weave.api.spi.WeaveCapabilities.ManagedBlockCapability;
+import com.aether.weave.engine.runtime.CoreEffect;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -48,9 +50,10 @@ public final class BuiltinTargeters {
     private BuiltinTargeters() {}
 
     public static void registerAll(StrandRegistry reg) {
-        bind(reg, "self", "Targets the skill actor", (_, _) -> (ctx, _) -> {
+        reg.targeter("self").describe("Targets the skill actor")
+                .bind((_, _) -> (ctx, _) -> {
             TargetSet tb = ctx.scratchTargets();
-            tb.setEntity(ctx.actor());
+            tb.setEntityLazy(ctx.actor());
             return tb;
         });
 
@@ -60,25 +63,29 @@ public final class BuiltinTargeters {
                 TargetSet tb = ctx.scratchTargets();
                 LivingEntity target = ctx.primaryEntity();
                 if (target != null && (!excl || !ctx.services().isPassiveEntity(target))) {
-                    tb.setEntity(target);
+                    tb.setEntityLazy(target);
                 } else {
                     tb.clear();
                 }
                 return tb;
             };
         };
-        bind(reg, "victim", "Primary hit victim", primaryCompiler);
-        bind(reg, "attacker", "Primary attacking entity", primaryCompiler);
-        bind(reg, "killer", "Primary killing entity", primaryCompiler);
+        reg.targeter("victim").describe("Primary hit victim")
+                .bind(primaryCompiler);
+        reg.targeter("attacker").describe("Primary attacking entity")
+                .bind(primaryCompiler);
+        reg.targeter("killer").describe("Primary killing entity")
+                .bind(primaryCompiler);
 
-        bind(reg, "hooked_entity", "Living entity currently hooked by actor's fish hook", (spec, cctx) -> {
+        reg.targeter("hooked_entity").describe("Living entity currently hooked by actor's fish hook")
+                .bind((spec, cctx) -> {
             boolean excl = resolveExcludePassive(spec.excludePassive(), cctx);
             return (ctx, _) -> {
                 TargetSet tb = ctx.scratchTargets();
                 FishHook hook = ctx.actor().getFishHook();
                 if (hook != null && hook.isValid() && hook.getHookedEntity() instanceof LivingEntity le
                         && !le.isDead() && (!excl || !ctx.services().isPassiveEntity(le))) {
-                    tb.setEntity(le);
+                    tb.setEntityLazy(le);
                 } else {
                     tb.clear();
                 }
@@ -86,8 +93,10 @@ public final class BuiltinTargeters {
             };
         });
 
-        bind(reg, "event_block", "Block from the triggering block event", (_, _) -> (ctx, _) -> {
-            TargetSet tb = new TargetSet();
+        reg.targeter("event_block").describe("Block from the triggering block event")
+                .bind((_, _) -> (ctx, _) -> {
+            TargetSet tb = ctx.scratchTargets();
+            tb.clear();
             if (ctx.eventBlock() != null) {
                 tb.blocks = List.of(ctx.eventBlock());
                 tb.location = ctx.eventBlock().getLocation().add(0.5, 0.5, 0.5);
@@ -95,24 +104,41 @@ public final class BuiltinTargeters {
             return tb;
         });
 
-        bind(reg, "sphere", "Entities within a spherical radius", (spec, cctx) -> {
+        var sphereRadius = ParamKey.formula("radius", 4.0, 0.5, 24.0);
+        var sphereMax = ParamKey.formula("max", 12.0);
+        var sphereHasTag = ParamKey.string("has-tag", "").advanced();
+        var sphereLacksTag = ParamKey.string("lacks-tag", "").advanced();
+        var sphereTeam = ParamKey.enumOf("team", TeamFilter.class, TeamFilter.ENEMY);
+        var sphereSort = ParamKey.enumOf("sort", TargetSort.class, TargetSort.NEAREST);
+        reg.targeter("sphere").describe("Entities within a spherical radius")
+                .params(sphereRadius, sphereMax, sphereHasTag, sphereLacksTag, sphereTeam, sphereSort)
+                .bind((spec, cctx) -> {
             ParamReader pr = cctx.params(spec.params());
-            BoundNumber radius = pr.num("radius", 4.0).clamped(0.5, 24.0);
+            BoundNumber<VarScope> radius = sphereRadius.read(spec.params(), cctx);
             int hardMax = cctx.hardMaxEntities();
-            BoundNumber max = pr.num("max", 12.0).clamped(1.0, hardMax);
-            TeamFilter team = TeamFilter.parse(pr.str("team", "enemy"));
-            TargetSort sort = TargetSort.parse(pr.str("sort", "nearest"));
+            BoundNumber<VarScope> max = sphereMax.read(spec.params(), cctx).clamped(1.0, hardMax);
+            TeamFilter team = sphereTeam.read(spec.params(), cctx);
+            TargetSort sort = sphereSort.read(spec.params(), cctx);
             boolean excl = resolveExcludePassive(spec.excludePassive(), cctx);
-            CompiledTag hasTag = pr.has("has-tag") ? pr.tag(pr.str("has-tag", "")) : null;
-            CompiledTag lacksTag = pr.has("lacks-tag") ? pr.tag(pr.str("lacks-tag", "")) : null;
+            CompiledTag hasTag = pr.has("has-tag") ? pr.tag(sphereHasTag.read(spec.params(), cctx)) : null;
+            CompiledTag lacksTag = pr.has("lacks-tag") ? pr.tag(sphereLacksTag.read(spec.params(), cctx)) : null;
             return (ctx, originOverride) -> {
                 Location origin = originOverride != null ? originOverride : ctx.actor().getLocation();
                 double r = radius.eval(ctx.vars());
                 int cap = (int) Math.round(max.eval(ctx.vars()));
                 List<LivingEntity> list = ctx.services().queryEntitiesInSphere(ctx.actor(), origin, r, team, excl, cap, sort);
-                if (hasTag != null) list.removeIf(le -> !ctx.services().hasEntityTag(le, hasTag));
-                if (lacksTag != null) list.removeIf(le -> ctx.services().hasEntityTag(le, lacksTag));
-                TargetSet tb = new TargetSet();
+                if (hasTag != null || lacksTag != null) {
+                    var services = ctx.services();
+                    for (int i = list.size() - 1; i >= 0; i--) {
+                        LivingEntity le = list.get(i);
+                        if ((hasTag != null && !services.hasEntityTag(le, hasTag))
+                                || (lacksTag != null && services.hasEntityTag(le, lacksTag))) {
+                            list.remove(i);
+                        }
+                    }
+                }
+                TargetSet tb = ctx.scratchTargets();
+                tb.clear();
                 if (list.size() == 1) tb.singleEntity = list.getFirst();
                 else if (!list.isEmpty()) tb.entities = list;
                 tb.location = origin;
@@ -120,34 +146,88 @@ public final class BuiltinTargeters {
             };
         });
 
-        bind(reg, "cone", "Enemies inside a horizontal forward cone", (spec, cctx) -> {
-            ParamReader pr = cctx.params(spec.params());
-            BoundNumber radius = pr.num("radius", 5.0).clamped(1.0, 20.0);
-            BoundNumber cosMinNum = pr.num("angle", 70.0).map(a -> Math.cos(Math.toRadians(a * 0.5)));
+        var coneRadius = ParamKey.formula("radius", 5.0, 1.0, 20.0);
+        var coneAngle = ParamKey.formula("angle", 70.0);
+        var coneTeam = ParamKey.enumOf("team", TeamFilter.class, TeamFilter.ENEMY);
+        reg.targeter("cone").describe("Enemies inside a horizontal forward cone")
+                .params(coneRadius, coneAngle, coneTeam)
+                .bind((spec, cctx) -> {
+            BoundNumber<VarScope> radius = coneRadius.read(spec.params(), cctx);
+            BoundNumber<VarScope> cosMinNum = coneAngle.read(spec.params(), cctx).map(a -> Math.cos(Math.toRadians(a * 0.5)));
             int hardMax = cctx.hardMaxEntities();
             boolean excl = resolveExcludePassive(spec.excludePassive(), cctx);
-            TeamFilter team = TeamFilter.parse(pr.str("team", "enemy"));
+            TeamFilter team = coneTeam.read(spec.params(), cctx);
             return (ctx, originOverride) -> {
                 Location origin = originOverride != null ? originOverride : ctx.actor().getLocation();
                 double r = radius.eval(ctx.vars());
                 double cosMin = cosMinNum.eval(ctx.vars());
-                Vector look = ctx.actor().getLocation().getDirection().setY(0).normalize();
+                double yawRad = Math.toRadians(ctx.actor().getYaw());
+                double lookX = -Math.sin(yawRad);
+                double lookZ = Math.cos(yawRad);
+                double ox = origin.getX();
+                double oz = origin.getZ();
                 List<LivingEntity> list = ctx.services().queryEntitiesInSphere(ctx.actor(), origin, r, team, excl, hardMax, TargetSort.NEAREST);
-                list.removeIf(le -> {
-                    Vector to = le.getLocation().toVector().subtract(origin.toVector()).setY(0);
-                    return to.lengthSquared() > 0.01 && look.dot(to.normalize()) < cosMin;
-                });
-                TargetSet tb = new TargetSet();
+                Location tmpB = ctx.scratchLocationB();
+                for (int i = list.size() - 1; i >= 0; i--) {
+                    LivingEntity le = list.get(i);
+                    Location tLoc = tmpB != null ? le.getLocation(tmpB) : null;
+                    if (tLoc == null) tLoc = le.getLocation();
+                    double dx = tLoc.getX() - ox;
+                    double dz = tLoc.getZ() - oz;
+                    double lenSq = dx * dx + dz * dz;
+                    if (lenSq > 0.01 && (lookX * dx + lookZ * dz) / Math.sqrt(lenSq) < cosMin) {
+                        list.remove(i);
+                    }
+                }
+                TargetSet tb = ctx.scratchTargets();
+                tb.clear();
                 tb.entities = list;
                 tb.location = origin;
                 return tb;
             };
         });
 
-        bind(reg, "raycast", "First living entity along actor line of sight", (spec, cctx) -> {
-            ParamReader pr = cctx.params(spec.params());
+        var chainRange = ParamKey.formula("range", 12.0);
+        var chainRadius = ParamKey.formula("jump-radius", 5.0, 0.5, 24);
+        var chainJumps = ParamKey.formula("max-jumps", 3.0);
+        var chainTeam = ParamKey.enumOf("team", TeamFilter.class, TeamFilter.ENEMY);
+        reg.targeter("chain").describe("Jump between nearby distinct targets")
+                .params(chainRange, chainRadius, chainJumps, chainTeam).bind((spec, cctx) -> {
+            var range = chainRange.read(spec.params(), cctx).clamped(1, cctx.raycastMaxDistance());
+            var radius = chainRadius.read(spec.params(), cctx);
+            var jumps = chainJumps.read(spec.params(), cctx).clamped(0, cctx.hardMaxEntities() - 1);
+            var team = chainTeam.read(spec.params(), cctx);
+            return (ctx, from) -> {
+                var actor = ctx.actor();
+                var origin = from != null ? from : actor.getLocation();
+                var result = new TargetSet();
+                result.location = origin;
+                int limit = 1 + (int) jumps.eval(ctx.vars());
+                var found = new java.util.ArrayList<LivingEntity>(limit);
+                result.entities = found;
+                double distance = range.eval(ctx.vars());
+                double jump = radius.eval(ctx.vars());
+                for (int i = 0; i < limit; i++) {
+                    LivingEntity next = null;
+                    for (var candidate : ctx.services().queryEntitiesInSphere(actor, origin, distance, team,
+                            false, i + 1, TargetSort.NEAREST)) {
+                        if (!found.contains(candidate)) { next = candidate; break; }
+                    }
+                    if (next == null) break;
+                    found.add(next);
+                    origin = next.getLocation();
+                    distance = jump;
+                }
+                return result;
+            };
+        });
+
+        var raycastRange = ParamKey.formula("range", 12.0).alias("value");
+        reg.targeter("raycast").describe("First living entity along actor line of sight")
+                .params(raycastRange).shorthand("range")
+                .bind((spec, cctx) -> {
             double maxRange = Math.max(1.0, cctx.raycastMaxDistance());
-            BoundNumber range = pr.num("range", "value", 12.0).clamped(1.0, maxRange);
+            BoundNumber<VarScope> range = raycastRange.read(spec.params(), cctx).clamped(1.0, maxRange);
             return (ctx, _) -> {
                 double r = range.eval(ctx.vars());
                 Location eye = ctx.actor().getEyeLocation();
@@ -155,7 +235,7 @@ public final class BuiltinTargeters {
                         e -> e instanceof LivingEntity && !e.getUniqueId().equals(ctx.actor().getUniqueId()));
                 TargetSet tb = ctx.scratchTargets();
                 if (hit != null && hit.getHitEntity() instanceof LivingEntity le) {
-                    tb.setEntity(le);
+                    tb.setEntityLazy(le);
                 } else {
                     tb.clear();
                     tb.location = eye.add(eye.getDirection().multiply(r));
@@ -164,9 +244,12 @@ public final class BuiltinTargeters {
             };
         });
 
-        bind(reg, "ground_sphere", "Surface air/matching blocks in a horizontal disc", (spec, cctx) -> {
+        var groundSphereRadius = ParamKey.formula("radius", 3.0);
+        reg.targeter("ground_sphere").describe("Surface air/matching blocks in a horizontal disc")
+                .params(groundSphereRadius, ParamKey.raw("where", ParamType.BLOCK_SPEC))
+                .bind((spec, cctx) -> {
             Map<String, Object> p = spec.params();
-            BoundNumber radius = cctx.number(p.get("radius"), 3.0);
+            BoundNumber<VarScope> radius = groundSphereRadius.read(spec.params(), cctx);
             int hardMax = cctx.hardMaxBlocks();
             Predicate<Material> whereMat = compileWhereBlock(p.get("where"), cctx);
             return (ctx, originOverride) -> {
@@ -193,9 +276,11 @@ public final class BuiltinTargeters {
             };
         });
 
-        bind(reg, "vein", "Connected same-material block BFS from event block", (spec, cctx) -> {
-            Map<String, Object> p = spec.params();
-            BoundNumber max = cctx.number(p.getOrDefault("max", p.get("value")), 16.0);
+        var veinMax = ParamKey.formula("max", 16.0).alias("value");
+        reg.targeter("vein").describe("Connected same-material block BFS from event block")
+                .params(veinMax).shorthand("max")
+                .bind((spec, cctx) -> {
+            BoundNumber<VarScope> max = veinMax.read(spec.params(), cctx);
             int hardMax = cctx.hardMaxBlocks();
             return (ctx, _) -> {
                 TargetSet tb = new TargetSet();
@@ -207,16 +292,22 @@ public final class BuiltinTargeters {
             };
         });
 
-        bind(reg, "box", "Cuboid region of breakable blocks centered on event block or origin", (spec, cctx) -> {
+        var boxRadius = ParamKey.formula("radius", 1.0);
+        var boxWidth = ParamKey.formula("width", 3.0);
+        var boxHeight = ParamKey.formula("height", 3.0);
+        var boxDepth = ParamKey.formula("depth", 1.0);
+        reg.targeter("box").describe("Cuboid region of breakable blocks centered on event block or origin")
+                .params(boxRadius, boxWidth, boxHeight, boxDepth, ParamKey.raw("where", ParamType.BLOCK_SPEC))
+                .bind((spec, cctx) -> {
             Map<String, Object> p = spec.params();
-            BoundNumber radiusSide = p.containsKey("radius")
-                    ? cctx.number(p.get("radius"), 1.0).map(r -> Math.max(0.0, r) * 2.0 + 1.0)
+            BoundNumber<VarScope> radiusSide = p.containsKey("radius")
+                    ? boxRadius.read(spec.params(), cctx).map(r -> Math.max(0.0, r) * 2.0 + 1.0)
                     : null;
-            BoundNumber bw = p.containsKey("width") ? cctx.number(p.get("width"), 3.0)
+            BoundNumber<VarScope> bw = p.containsKey("width") ? boxWidth.read(spec.params(), cctx)
                     : (radiusSide != null ? radiusSide : BoundNumber.constant(3.0));
-            BoundNumber bh = p.containsKey("height") ? cctx.number(p.get("height"), 3.0)
+            BoundNumber<VarScope> bh = p.containsKey("height") ? boxHeight.read(spec.params(), cctx)
                     : (radiusSide != null ? radiusSide : BoundNumber.constant(3.0));
-            BoundNumber bd = p.containsKey("depth") ? cctx.number(p.get("depth"), 1.0)
+            BoundNumber<VarScope> bd = p.containsKey("depth") ? boxDepth.read(spec.params(), cctx)
                     : (radiusSide != null ? radiusSide : BoundNumber.constant(1.0));
             int hardMax = cctx.hardMaxBlocks();
             Predicate<Material> whereMat = compileWhereBlock(p.get("where"), cctx);
@@ -252,14 +343,18 @@ public final class BuiltinTargeters {
             };
         });
 
-        bind(reg, "column_up", "Nearest matching block straight above actor", (spec, cctx) -> compileColumn(spec, cctx, 1));
-        bind(reg, "column_down", "Nearest matching block straight below actor", (spec, cctx) -> compileColumn(spec, cctx, -1));
+        reg.targeter("column_up").describe("Nearest matching block straight above actor")
+                .params(ParamKey.formula("max-distance", 32), ParamKey.formula("headroom", 2), ParamKey.blockMatcher("match")).shorthand("max-distance")
+                .bind((spec, cctx) -> compileColumn(spec, cctx, 1));
+        reg.targeter("column_down").describe("Nearest matching block straight below actor")
+                .params(ParamKey.formula("max-distance", 32), ParamKey.formula("headroom", 2), ParamKey.blockMatcher("match")).shorthand("max-distance")
+                .bind((spec, cctx) -> compileColumn(spec, cctx, -1));
     }
 
     private static CompiledTargeter compileColumn(TargeterSpec spec, CompileContext cctx, int stepY) {
         Map<String, Object> p = spec.params();
-        BoundNumber maxDist = cctx.number(p.getOrDefault("max-distance", p.get("value")), 32.0);
-        BoundNumber headroom = cctx.number(p.get("headroom"), 2.0);
+        BoundNumber<VarScope> maxDist = cctx.number(p.getOrDefault("max-distance", p.get("value")), 32.0);
+        BoundNumber<VarScope> headroom = cctx.number(p.get("headroom"), 2.0);
         String match = String.valueOf(p.getOrDefault("match", "")).trim();
         boolean isManaged = match.startsWith("managed:");
         Predicate<Material> matPred = isManaged ? null : cctx.blockMatcher(match);
@@ -329,8 +424,8 @@ public final class BuiltinTargeters {
 
     private static boolean isRegionOwned(Block b) {
         if (Bukkit.getServer() == null) return true;
-        Location loc = b.getLocation();
-        return loc.isChunkLoaded() && Bukkit.isOwnedByCurrentRegion(loc);
+        if (!b.getWorld().isChunkLoaded(b.getX() >> 4, b.getZ() >> 4)) return false;
+        return !CoreEffect.IS_FOLIA || Bukkit.isOwnedByCurrentRegion(b);
     }
 
     private static long packBlock(Block b) {
@@ -344,7 +439,4 @@ public final class BuiltinTargeters {
         return true;
     }
 
-    private static void bind(StrandRegistry reg, String id, String desc, TargeterCompiler compiler) {
-        reg.registerTargeter(PrimitiveMetadata.simple(Category.TARGETER, id, desc, true), compiler);
-    }
 }

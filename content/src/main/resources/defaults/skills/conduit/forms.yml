@@ -16,7 +16,7 @@ skills:
       cost: { mana: mana, refund-on-miss: true }
       delivery: { type: projectile, speed: 1.7, range: 26, particle: SNOWFLAKE }
       do:
-        - damage: { amount: dmg, element: frost, source-tag: skill.conduit.frost_bolt }
+        - damage: { amount: dmg, element: frost }
         - potion: "slowness 1 3s"
         - tag: "+state.marked.frostbite 6s"
 
@@ -39,12 +39,12 @@ skills:
       do:
         - to: { type: sphere, radius: rad, team: enemy, max: 10 }
           run:
-            - damage: { amount: dmg, element: fire, source-tag: skill.conduit.ember_ring }
+            - damage: { amount: dmg, element: fire }
             - ignite: 3s
             - if:
                 when: ["target.has-tag(state.marked.frostbite)"]
                 do:
-                  - damage: { amount: det, element: fire, source-tag: skill.conduit.frostfire }
+                  - damage: { amount: det, element: fire }
                   - tag: "-state.marked.frostbite"
                   - knockback: 0.5
                   - to: self
@@ -68,7 +68,7 @@ skills:
       cost: { mana: 20, refund-on-miss: true }
       target: { type: chain, range: 16, jump-radius: 6, max-jumps: jumps, team: enemy }
       do:
-        - damage: { amount: dmg, element: lightning, source-tag: skill.conduit.arc_lightning }
+        - damage: { amount: dmg, element: lightning }
         - lightning: { cosmetic: true }
 
   arcane_zone:
@@ -88,7 +88,7 @@ skills:
       cost: { mana: 26 }
       delivery: { type: zone, radius: rad, duration: 5s, period: 1s, team: enemy, particle: ENCHANT }
       do:
-        - damage: { amount: dmg, element: magic, source-tag: skill.conduit.arcane_zone }
+        - damage: { amount: dmg, element: magic }
         - potion: "slowness 1 2s"
 
   mana_shield:
@@ -145,12 +145,12 @@ skills:
       do:
         - to: { type: sphere, radius: 5.5, team: enemy, max: 12 }
           run:
-            - damage: { amount: dmg1, element: magic, source-tag: skill.conduit.starfall1 }
+            - damage: { amount: dmg1, element: magic }
             - pull: 0.45
         - delay:
             ticks: 20
             do:
               - to: { type: sphere, radius: 5.5, team: enemy, max: 12 }
                 run:
-                  - damage: { amount: dmg2, element: void, source-tag: skill.conduit.starfall2 }
+                  - damage: { amount: dmg2, element: void }
       vfx: [{ ref: chrono_pulse }]

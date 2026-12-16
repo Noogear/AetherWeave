@@ -1,6 +1,8 @@
 package com.aether.weave.plugin.ui;
 
 import com.aether.config.paper.MessageBundle;
+import com.aether.hook.hud.ExternalHudDetector;
+import com.aether.packet.hud.CoalescedBossBar;
 import com.aether.packet.hud.HudArbitrator;
 import com.aether.text.AetherText;
 import com.aether.text.TagArgs;
@@ -44,8 +46,7 @@ import java.util.function.LongSupplier;
  *   <li>Idle resource bars check full-resource auto-hide and quantized display slot values directly on
  *       dense {@code double[]} arrays before any string assembly, template lookup, or MiniMessage parse.</li>
  *   <li>External plugin ActionBars pause non-alert output via a single volatile deadline timestamp
- *       (zero scheduled tasks), paired with silent packet delivery when {@link PacketEventsHudBridge}
- *       is attached.</li>
+ *       (zero scheduled tasks), paired with silent packet delivery via {@link HudArbitrator}.</li>
  *   <li>XP BossBars accumulate burst gains inside a configurable window (default 250ms), flush
  *       immediately on first show / discipline switch / level-up, skip sub-pixel progress deltas
  *       (&lt; 0.005f on vanilla's 182px bar), and guard color/overlay/name updates.</li>
@@ -147,10 +148,9 @@ public final class HudCompositor implements AutoCloseable {
 
         volatile long externalPausedUntilMs = Long.MIN_VALUE;
 
-        @Nullable BossBar bossBar;
+        final CoalescedBossBar bossBarTrack = new CoalescedBossBar();
         @Nullable WeaveKey bossBarDiscId;
         @Nullable BossBar.Color bossBarColor;
-        @Nullable BossBar.Overlay bossBarOverlay;
         @Nullable Locale bossBarLocale;
         @Nullable String bossBarTpl;
         int bossBarLevel = Integer.MIN_VALUE;
@@ -159,7 +159,6 @@ public final class HudCompositor implements AutoCloseable {
         long bossBarQXp = Long.MIN_VALUE;
         long bossBarQReq = Long.MIN_VALUE;
         @Nullable Component bossBarTitle;
-        float bossBarProgress = Float.NaN;
         long bossBarExpiresAtMs = Long.MIN_VALUE;
         long bossBarLastSentAtMs = Long.MIN_VALUE;
         long bossBarGeneration;
@@ -186,12 +185,11 @@ public final class HudCompositor implements AutoCloseable {
             overlayPending = false;
         }
 
-        void resetBossBar() {
+        @Nullable BossBar resetBossBar() {
             bossBarGeneration++;
-            bossBar = null;
+            BossBar prev = bossBarTrack.reset();
             bossBarDiscId = null;
             bossBarColor = null;
-            bossBarOverlay = null;
             bossBarLocale = null;
             bossBarTpl = null;
             bossBarLevel = Integer.MIN_VALUE;
@@ -200,10 +198,10 @@ public final class HudCompositor implements AutoCloseable {
             bossBarQXp = Long.MIN_VALUE;
             bossBarQReq = Long.MIN_VALUE;
             bossBarTitle = null;
-            bossBarProgress = Float.NaN;
             bossBarExpiresAtMs = Long.MIN_VALUE;
             bossBarLastSentAtMs = Long.MIN_VALUE;
             clearPendingXp();
+            return prev;
         }
 
         void clearPendingXp() {
@@ -222,7 +220,6 @@ public final class HudCompositor implements AutoCloseable {
     public static final long DEFAULT_BOSSBAR_MIN_INTERVAL_MS = 250L;
     public static final long DEFAULT_TITLE_DEDUP_WINDOW_MS = 200L;
     private static final long VANILLA_OVERLAY_DURATION_MS = 3000L;
-    private static final float BOSSBAR_PROGRESS_EPSILON = 0.005f;
     private static final String DEFAULT_IDLE_SEGMENT = "{color}{symbol} {cur}</color><#475569>/{max}</#475569>";
     private static final TagResolver IDLE_TEMPLATE_KEYS = TagArgs.of("cur", "", "max", "");
 
@@ -232,9 +229,6 @@ public final class HudCompositor implements AutoCloseable {
             BossBar.Color color,
             BossBar.Overlay overlay,
             float progress,
-            boolean updateColor,
-            boolean updateOverlay,
-            boolean updateProgress,
             boolean needsTitleRender,
             @Nullable String titleRaw,
             @Nullable Component previousTitle
@@ -273,7 +267,14 @@ public final class HudCompositor implements AutoCloseable {
 
     public boolean isExternalHudManaged() {
         HudArbitrator arb = this.arbitrator;
-        return arb != null && arb.isExternalHudManaged();
+        return arb != null ? arb.isExternalHudManaged() : ExternalHudDetector.isExternalHudPresent();
+    }
+
+    public void setExternalHudManaged(boolean enabled) {
+        HudArbitrator arb = this.arbitrator;
+        if (arb != null) {
+            arb.setExternalHudManaged(enabled);
+        }
     }
 
     public static HudArbitrator.ChannelPriority mapPriority(Priority priority) {
@@ -353,6 +354,8 @@ public final class HudCompositor implements AutoCloseable {
     public void notifyExternalActionBar(UUID playerId) {
         long pause = this.externalPauseMs;
         if (pause <= 0L || playerId == null) return;
+        HudArbitrator arb = this.arbitrator;
+        if (arb != null) arb.notifyExternalActionBar(playerId);
         stateOf(playerId).externalPausedUntilMs = clock.getAsLong() + pause;
     }
 
@@ -427,7 +430,7 @@ public final class HudCompositor implements AutoCloseable {
             long minInterval = this.bossBarMinIntervalMs;
             if (sameDisc
                     && !outcome.leveledUp()
-                    && state.bossBar != null
+                    && state.bossBarTrack.bar() != null
                     && minInterval > 0L
                     && state.bossBarLastSentAtMs != Long.MIN_VALUE
                     && (now - state.bossBarLastSentAtMs) < minInterval) {
@@ -459,6 +462,11 @@ public final class HudCompositor implements AutoCloseable {
             int stayTicks,
             int fadeOutTicks
     ) {
+        HudArbitrator arb = this.arbitrator;
+        if (arb != null) {
+            arb.showTitle(player, main, subtitle, fadeInTicks, stayTicks, fadeOutTicks, this.titleDedupWindowMs);
+            return;
+        }
         Component safeMain = main != null ? main : Component.empty();
         Component safeSub = subtitle != null ? subtitle : Component.empty();
         int fi = Math.max(0, fadeInTicks);
@@ -513,10 +521,9 @@ public final class HudCompositor implements AutoCloseable {
         XpBossBarPlan xpPlan = null;
         MessageBundle xpMessages = null;
         synchronized (state) {
-            if (state.bossBar != null && now >= state.bossBarExpiresAtMs) {
+            if (state.bossBarTrack.bar() != null && now >= state.bossBarExpiresAtMs) {
                 // Expire first so a pending plan can never be applied onto a reset/cleared bar.
-                barToHide = state.bossBar;
-                state.resetBossBar();
+                barToHide = state.resetBossBar();
             } else if (state.bossBarDirty
                     && state.pendingXpDisc != null
                     && state.pendingXpMessages != null
@@ -546,7 +553,7 @@ public final class HudCompositor implements AutoCloseable {
         if (state == null) return false;
         synchronized (state) {
             return (state.actionChannels != null && !state.actionChannels.isEmpty())
-                    || state.bossBar != null
+                    || state.bossBarTrack.bar() != null
                     || state.bossBarDirty;
         }
     }
@@ -559,8 +566,7 @@ public final class HudCompositor implements AutoCloseable {
         if (state == null) return;
         BossBar bar;
         synchronized (state) {
-            bar = state.bossBar;
-            state.resetBossBar();
+            bar = state.resetBossBar();
         }
         if (bar != null) {
             transport.hideBossBar(player, bar);
@@ -647,6 +653,7 @@ public final class HudCompositor implements AutoCloseable {
         Component previousTitle = state.bossBarTitle;
 
         state.bossBarDiscId = disc.id();
+        state.bossBarColor = color;
         state.bossBarLevel = outcome.newLevel();
         state.bossBarMaxed = maxed;
         state.bossBarQGain = qGain;
@@ -656,19 +663,8 @@ public final class HudCompositor implements AutoCloseable {
         state.bossBarTpl = tpl;
         state.bossBarLastSentAtMs = nowMs;
 
-        BossBar existing = state.bossBar;
-        boolean updateColor = existing != null && color != state.bossBarColor;
-        boolean updateOverlay = existing != null && overlay != state.bossBarOverlay;
-        boolean updateProgress = false;
-        if (existing != null) {
-            boolean endpointSnap = (progress == 0.0f || progress == 1.0f) && progress != state.bossBarProgress;
-            updateProgress = Float.isNaN(state.bossBarProgress)
-                    || endpointSnap
-                    || Math.abs(progress - state.bossBarProgress) >= BOSSBAR_PROGRESS_EPSILON;
-        }
         return new XpBossBarPlan(
-                existing, state.bossBarGeneration, color, overlay, progress,
-                updateColor, updateOverlay, updateProgress,
+                state.bossBarTrack.bar(), state.bossBarGeneration, color, overlay, progress,
                 !titleInputsMatch, titleRaw, previousTitle);
     }
 
@@ -685,45 +681,14 @@ public final class HudCompositor implements AutoCloseable {
             if (state.bossBarGeneration != plan.generation()) {
                 return null;
             }
-            BossBar existing = state.bossBar;
-            if (existing != plan.existingBar()) {
+            if (state.bossBarTrack.bar() != plan.existingBar()) {
                 // Another thread created/cleared the bar concurrently; drop the stale plan.
                 return null;
             }
-            Component title = plan.previousTitle();
-            Component newTitle = null;
-            if (rendered != null && !rendered.equals(plan.previousTitle())) {
-                title = rendered;
-                newTitle = rendered;
-            }
+            Component title = rendered != null ? rendered : plan.previousTitle();
             if (title == null) title = Component.empty();
-
-            if (existing != null) {
-                if (newTitle != null) {
-                    existing.name(newTitle);
-                    state.bossBarTitle = newTitle;
-                }
-                if (plan.updateColor()) {
-                    existing.color(plan.color());
-                    state.bossBarColor = plan.color();
-                }
-                if (plan.updateOverlay()) {
-                    existing.overlay(plan.overlay());
-                    state.bossBarOverlay = plan.overlay();
-                }
-                if (plan.updateProgress()) {
-                    existing.progress(plan.progress());
-                    state.bossBarProgress = plan.progress();
-                }
-                return null;
-            }
-            BossBar bar = BossBar.bossBar(title, plan.progress(), plan.color(), plan.overlay());
-            state.bossBar = bar;
             state.bossBarTitle = title;
-            state.bossBarColor = plan.color();
-            state.bossBarOverlay = plan.overlay();
-            state.bossBarProgress = plan.progress();
-            return bar;
+            return state.bossBarTrack.apply(title, plan.progress(), plan.color(), plan.overlay());
         }
     }
 
@@ -755,9 +720,10 @@ public final class HudCompositor implements AutoCloseable {
             }
         }
 
+        HudArbitrator arb = this.arbitrator;
         boolean externalPaused = externalPauseMs > 0L
-                && state.externalPausedUntilMs != Long.MIN_VALUE
-                && nowMs < state.externalPausedUntilMs;
+                && ((state.externalPausedUntilMs != Long.MIN_VALUE && nowMs < state.externalPausedUntilMs)
+                || (arb != null && arb.isExternalActionBarPaused(player.getUniqueId(), externalPauseMs)));
 
         if (winner != null) {
             if (externalPaused && winner.priority().weight < Priority.ALERT.weight) {

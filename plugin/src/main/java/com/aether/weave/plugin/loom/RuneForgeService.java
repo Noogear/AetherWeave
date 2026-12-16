@@ -49,7 +49,7 @@ public final class RuneForgeService {
         ForgeOutcome fail = checkRequirements(player, session, recipe);
         if (fail != null) return fail;
 
-        ItemStack output = runeItems.createTileItem(snap, recipe.resultId(), recipe.resultAmount());
+        ItemStack output = runeItems.createRecipeOutput(snap, recipe, recipe.resultAmount());
         if (output == null) {
             return ForgeOutcome.fail("forge.invalid-result", Map.of("result", recipe.resultId().asString()));
         }

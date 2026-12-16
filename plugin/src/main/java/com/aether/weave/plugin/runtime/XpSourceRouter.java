@@ -1,14 +1,17 @@
 package com.aether.weave.plugin.runtime;
 
+import com.aether.math.bound.BoundNumber;
+import com.aether.text.placeholder.CompiledPapiSlot;
+import com.aether.trigger.filter.NoveltyXpTracker;
+import com.aether.trigger.filter.PressureDecayTracker;
 import com.aether.weave.api.model.DomainDefinitions.XpSourceDefinition;
-import com.aether.weave.api.spi.BoundNumber;
+import com.aether.weave.api.model.WeaveSpecs.AntiAbuseSpec;
+import com.aether.weave.api.model.WeaveSpecs.PressureSpec;
 import com.aether.weave.api.spi.PrimitiveMetadata.StrandRegistry;
 import com.aether.weave.api.spi.StrandRuntime.CompileContext;
 import com.aether.weave.api.spi.StrandRuntime.CompiledCondition;
 import com.aether.weave.api.spi.StrandRuntime.TriggerPayload;
-import com.aether.weave.engine.antiexploit.AntiExploitEngine;
-import com.aether.weave.engine.antiexploit.NoveltyXpTracker;
-import com.aether.weave.engine.compile.PapiBinding.CompiledPapiSlot;
+import com.aether.weave.api.spi.StrandRuntime.VarScope;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.runtime.BehaviorPlanCompiler;
 import org.bukkit.Location;
@@ -16,7 +19,6 @@ import org.bukkit.entity.Player;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Map;
-import java.util.UUID;
 import java.util.function.Function;
 
 /**
@@ -31,14 +33,14 @@ public final class XpSourceRouter {
             XpSourceDefinition def,
             String counterBucket,
             CompiledCondition[] conditions,
-            BoundNumber xpFormula,
+            BoundNumber<VarScope> xpFormula,
             CompiledPapiSlot[] papiSlots
     ) {}
 
     private final StrandRegistry strandRegistry;
     private final WeavePlayerManager players;
     private final HostWeaveServices services;
-    private final AntiExploitEngine.PressureDecayTracker antiExploit;
+    private final PressureDecayTracker antiExploit;
     private final @Nullable NoveltyXpTracker noveltyXp;
     private final Function<Player, WeavePlayerManager.@Nullable Session> sessionLookup;
     private volatile CompiledXpSource[][] byTriggerSlot = new CompiledXpSource[0][];
@@ -48,7 +50,7 @@ public final class XpSourceRouter {
             StrandRegistry strandRegistry,
             WeavePlayerManager players,
             HostWeaveServices services,
-            AntiExploitEngine.PressureDecayTracker antiExploit
+            PressureDecayTracker antiExploit
     ) {
         this(strandRegistry, players, services, antiExploit, null);
     }
@@ -57,7 +59,7 @@ public final class XpSourceRouter {
             StrandRegistry strandRegistry,
             WeavePlayerManager players,
             HostWeaveServices services,
-            AntiExploitEngine.PressureDecayTracker antiExploit,
+            PressureDecayTracker antiExploit,
             @Nullable NoveltyXpTracker noveltyXp
     ) {
         this.strandRegistry = strandRegistry;
@@ -134,14 +136,18 @@ public final class XpSourceRouter {
             if (rawXp <= 0.0) continue;
 
             Location loc = payload.eventBlock != null ? payload.eventBlock.getLocation() : player.getLocation();
-            long worldMix = 0L;
-            if (loc.getWorld() != null) {
-                UUID wid = loc.getWorld().getUID();
-                worldMix = wid.getMostSignificantBits() ^ Long.rotateLeft(wid.getLeastSignificantBits(), 17);
-            }
-            long chunkKey = worldMix ^ ((((long) (loc.getBlockX() >> 4)) << 32) | ((loc.getBlockZ() >> 4) & 0xFFFFFFFFL));
-            int[] coords = new int[]{loc.getBlockX(), loc.getBlockY(), loc.getBlockZ()};
-            double filtered = antiExploit.filterXp(player.getUniqueId(), xs.disciplineId().key(), rawXp, xs.antiAbuse(), chunkKey, coords, now);
+            int bx = loc.getBlockX();
+            int by = loc.getBlockY();
+            int bz = loc.getBlockZ();
+            long chunkKey = PressureDecayTracker.chunkKey(loc.getWorld() != null ? loc.getWorld().getUID() : null, bx, bz);
+            AntiAbuseSpec abuse = xs.antiAbuse();
+            PressureSpec pressure = abuse.pressure();
+            double filtered = antiExploit.filterXp(
+                    player.getUniqueId(), xs.disciplineId().key(), rawXp, abuse.maxXpPerMinute(),
+                    pressure != null ? pressure.threshold() : 0.0,
+                    pressure != null ? pressure.resetAfterMs() : 0L,
+                    pressure != null ? pressure.multiplier() : 1.0,
+                    true, chunkKey, bx, by, bz, now);
             if (filtered > 0.001) {
                 double mult = noveltyXp != null
                         ? noveltyXp.recordAndScale(player.getUniqueId(), xs.disciplineId().key(), xs.triggerEvent(), chunkKey, now)

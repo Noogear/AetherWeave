@@ -3,6 +3,7 @@ package com.aether.weave.engine.compile;
 import com.aether.config.diagnostic.ConfigDiagnostics;
 import com.aether.config.diagnostic.DiagnosticCategory;
 import com.aether.config.node.ConfigNode;
+import com.aether.math.bound.UnitParser;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.model.BudgetMode;
 import com.aether.weave.api.model.DisplayMeta;
@@ -10,7 +11,7 @@ import com.aether.weave.api.model.DomainDefinitions;
 import com.aether.weave.api.model.DomainDefinitions.*;
 import com.aether.weave.api.model.LoomModels.*;
 import com.aether.weave.api.model.WeaveSpecs.*;
-import com.aether.weave.api.tag.WeaveTag;
+import com.aether.runtime.tag.HierarchicalTag;
 import net.kyori.adventure.bossbar.BossBar;
 import org.jetbrains.annotations.Nullable;
 
@@ -74,8 +75,8 @@ final class DomainNormalizer {
     static AugmentDefinition normalizeAugment(String defaultKey, @Nullable String sourcePath, ConfigNode.MapNode root, ConfigDiagnostics diag) {
         WeaveKey id = WeaveKey.parse(str(root, "id", defaultKey), "augment");
         DisplayMeta display = parseDisplay(root, id.key());
-        Set<WeaveTag> compat = parseTags(root.child("compatible-tags"), diag, "compatible-tags");
-        Set<WeaveTag> incompat = parseTags(root.child("incompatible-tags"), diag, "incompatible-tags");
+        Set<HierarchicalTag> compat = parseTags(root.child("compatible-tags"), diag, "compatible-tags");
+        Set<HierarchicalTag> incompat = parseTags(root.child("incompatible-tags"), diag, "incompatible-tags");
         Map<String, Double> mults = new LinkedHashMap<>();
         if (root.child("multipliers") instanceof ConfigNode.MapNode mm) {
             for (var e : mm.entries().values()) {
@@ -128,9 +129,10 @@ final class DomainNormalizer {
     static RuneRecipeSpec normalizeRecipe(String defaultKey, @Nullable String sourcePath, ConfigNode.MapNode root) {
         WeaveKey id = WeaveKey.parse(str(root, "id", defaultKey), "recipe");
         DisplayMeta display = parseDisplay(root, id.key());
-        TileKind resultKind = TileKind.parse(str(root, "result-kind", "RUNE"));
-        String defaultResultNs = resultKind == TileKind.CONDUIT ? "conduit" : "augment";
-        WeaveKey resultId = WeaveKey.parse(str(root, "result", id.key()), defaultResultNs);
+        RecipeKind resultKind = RecipeKind.valueOf(str(root, "result-kind", "RUNE").trim().toUpperCase(Locale.ROOT));
+        String defaultResultNs = resultKind == RecipeKind.CONDUIT ? "conduit" : "augment";
+        String rawResult = str(root, "result", id.key());
+        WeaveKey resultId = resultKind == RecipeKind.ITEM ? id : WeaveKey.parse(rawResult, defaultResultNs);
         int amount = Math.max(1, intVal(root, "amount", 1));
         int expLevels = Math.max(0, intVal(root, "exp-levels", 0));
         int dustCost = Math.max(0, intVal(root, "dust", 0));
@@ -145,7 +147,7 @@ final class DomainNormalizer {
         WeaveKey reqAspect = (reqAspectRaw != null && !reqAspectRaw.isBlank())
                 ? WeaveKey.tryParse(reqAspectRaw, WeaveKey.DEFAULT_NAMESPACE) : null;
         int reqLevel = Math.max(0, intVal(root, "require-level", 0));
-        return new RuneRecipeSpec(id, display, resultId, resultKind, amount, expLevels, dustCost, ingredients, reqAspect, reqLevel, sourcePath);
+        return new RuneRecipeSpec(id, display, resultId, resultKind, resultKind == RecipeKind.ITEM ? rawResult : null, amount, expLevels, dustCost, ingredients, reqAspect, reqLevel, sourcePath);
     }
 
     private static DomainDefinitions.AugmentUnlockRule parseAugmentUnlock(@Nullable ConfigNode node) {

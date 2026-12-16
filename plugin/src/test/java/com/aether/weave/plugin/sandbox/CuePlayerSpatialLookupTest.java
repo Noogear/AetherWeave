@@ -1,7 +1,7 @@
 package com.aether.weave.plugin.sandbox;
 
 import com.aether.packet.SpatialViewerTracker;
-import com.aether.weave.engine.runtime.FxBudget;
+import com.aether.packet.fx.FxBudget;
 import com.aether.weave.plugin.ui.HudCompositor;
 import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.PacketEventsAPI;

@@ -7,6 +7,7 @@ import com.aether.database.DatabaseConfig;
 import com.aether.dialog.DialogRegistry;
 import com.aether.gui.menu.MenuDirectoryLoader;
 import com.aether.gui.menu.MenuRegistry;
+import com.aether.trigger.filter.PressureDecayTracker;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.model.BehaviorSpec;
 import com.aether.weave.api.model.TriggerSpec;
@@ -14,13 +15,12 @@ import com.aether.weave.api.model.WeaveSpecs.EffectNode;
 import com.aether.weave.api.profile.ProfileModels.*;
 import com.aether.weave.api.spi.PrimitiveMetadata;
 import com.aether.weave.content.BuiltinContentPack;
-import com.aether.weave.engine.antiexploit.AntiExploitEngine;
 import com.aether.weave.engine.augment.AugmentCompiler;
 import com.aether.weave.engine.compile.WeaveCompiler;
 import com.aether.weave.engine.graph.GraphCompiler;
 import com.aether.weave.engine.registry.DefaultStrandRegistry;
 import com.aether.weave.engine.runtime.ProfileState;
-import com.aether.weave.engine.trace.WeaveTraceRecorder;
+import com.aether.weave.engine.trace.WeaveTrace;
 import com.aether.weave.plugin.runtime.HostWeaveServices;
 import com.aether.weave.plugin.runtime.PipelineRunner;
 import com.aether.weave.plugin.runtime.PluginCompileSupport;
@@ -61,6 +61,7 @@ class WeaveStorageTest {
 
         DefaultStrandRegistry registry = new DefaultStrandRegistry();
         pack.registerPrimitives(registry);
+        BuiltinPrimitives.registerAll(registry);
         var result = new WeaveCompiler(registry).compile(dir);
         assertTrue(result.isSuccess(), () -> result.diagnostics().formatAll());
         assertFalse(result.diagnostics().hasWarnings(), () -> "Unexpected warnings:\n" + result.diagnostics().formatAll());
@@ -87,7 +88,6 @@ class WeaveStorageTest {
         assertTrue(support.blockMatcher("#nether").test(Material.NETHERRACK));
 
         // Verify every single non-passive effect referenced across all 64 bundled skills has a registered compiler
-        BuiltinPrimitives.registerAll(registry);
         for (var skill : snap.skills().values()) {
             for (BehaviorSpec b : skill.behaviors()) {
                 if (b.trigger() instanceof TriggerSpec.PassiveState) continue;
@@ -435,8 +435,8 @@ class WeaveStorageTest {
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null, () -> null, () -> null
         );
         PipelineRunner runner = new PipelineRunner(
-                registry, null, services, new AntiExploitEngine.PressureDecayTracker(),
-                new WeaveTraceRecorder(8), () -> null, cleaned::add
+                registry, null, services, new PressureDecayTracker(),
+                WeaveTrace.newRecorder(8), () -> null, cleaned::add
         );
         UUID pid = UUID.randomUUID();
         runner.forgetPlayer(pid);

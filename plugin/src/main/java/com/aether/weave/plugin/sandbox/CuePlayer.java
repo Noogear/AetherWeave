@@ -1,14 +1,15 @@
 package com.aether.weave.plugin.sandbox;
 
+import com.aether.math.bound.BoundNumber;
 import com.aether.packet.PacketDispatcher;
-import com.aether.packet.ParticleEmitter;
 import com.aether.packet.SpatialViewerTracker;
-import com.aether.packet.WorldSpatialGrid;
+import com.aether.packet.fx.CuePlayer.ParticleShape;
+import com.aether.packet.fx.CuePlayer.ResolvedSound;
+import com.aether.packet.fx.FxBudget;
+import com.aether.text.CuePriority;
 import com.aether.text.ParticleSpec;
-import com.aether.weave.api.model.CuePriority;
 import com.aether.weave.api.model.WeaveSpecs.CueKind;
 import com.aether.weave.api.model.WeaveSpecs.CueSpec;
-import com.aether.weave.api.spi.BoundNumber;
 import com.aether.weave.api.spi.BoundValues.BoundText;
 import com.aether.weave.api.spi.BoundValues.BoundValue;
 import com.aether.weave.api.spi.BoundValues.CompiledCueBatch;
@@ -17,20 +18,14 @@ import com.aether.weave.api.spi.StrandRuntime.CompileContext;
 import com.aether.weave.api.spi.StrandRuntime.InvocationContext;
 import com.aether.weave.api.spi.StrandRuntime.VarScope;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
-import com.aether.weave.engine.runtime.FxBudget;
 import com.aether.weave.plugin.ui.HudCompositor;
 import com.github.retrooper.packetevents.protocol.player.User;
-import com.github.retrooper.packetevents.util.Vector3d;
-import io.papermc.paper.registry.RegistryAccess;
-import io.papermc.paper.registry.RegistryKey;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.Color;
 import org.bukkit.Location;
 import org.bukkit.Material;
-import org.bukkit.NamespacedKey;
 import org.bukkit.Particle;
-import org.bukkit.Sound;
 import org.bukkit.World;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Player;
@@ -39,70 +34,50 @@ import org.jetbrains.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.UUID;
 
 /**
- * Compile-once semantic VFX/SFX cue player gated by {@link FxBudget}.
- * Expands {@code ref:} cues recursively into a flat {@link CompiledBatch} at behavior compile time
- * with adaptive {@link BoundNumber}, {@link BoundText}, and {@link BoundValue} parameters (zero runtime
- * cache lookups, full skill-variable and lock-free PlaceholderAPI support).
+ * Weave-specific {@link CueSpec} AOT batch compiler delegating all VFX/SFX playback, PacketEvents
+ * spatial dispatch, shape geometry, and shared {@link FxBudget} gating to AetherLib's
+ * {@link com.aether.packet.fx.CuePlayer}.
  */
 public final class CuePlayer {
-
-    private enum ParticleShape {
-        POINT,
-        RING,
-        HELIX,
-        SPHERE,
-        LINE;
-
-        static ParticleShape parse(String raw) {
-            return switch (raw) {
-                case "ring", "circle" -> RING;
-                case "helix", "spiral" -> HELIX;
-                case "sphere" -> SPHERE;
-                case "line", "beam" -> LINE;
-                default -> POINT;
-            };
-        }
-    }
-
-    private record ResolvedSound(@Nullable Sound sound, String fallbackKey) {}
 
     private record CompiledCue(
             CueKind kind,
             CuePriority priority,
             @Nullable BoundValue<Particle> particle,
+            @Nullable String staticParticleName,
+            boolean staticPacketSupported,
+            @Nullable ParticleSpec staticPacketSpec,
+            int staticPointCount,
             ParticleShape shape,
-            BoundNumber points,
-            BoundNumber radius,
-            BoundNumber speed,
-            BoundNumber height,
-            BoundNumber spread,
+            BoundNumber<VarScope> points,
+            BoundNumber<VarScope> radius,
+            BoundNumber<VarScope> speed,
+            BoundNumber<VarScope> height,
+            BoundNumber<VarScope> spread,
             boolean groundBelow,
             @Nullable Object staticParticleData,
             @Nullable BoundValue<ResolvedSound> sound,
-            BoundNumber volume,
-            BoundNumber pitch,
+            BoundNumber<VarScope> volume,
+            BoundNumber<VarScope> pitch,
             BoundText text,
             BoundText subtitle,
-            BoundNumber durationMs,
+            BoundNumber<VarScope> durationMs,
             int staticFadeInTicks,
             int staticStayTicks,
             int staticFadeOutTicks,
-            BoundNumber fadeInMs,
-            BoundNumber stayMs,
-            BoundNumber fadeOutMs
+            BoundNumber<VarScope> fadeInMs,
+            BoundNumber<VarScope> stayMs,
+            BoundNumber<VarScope> fadeOutMs
     ) {}
 
     private record CompiledBatch(CompiledCue[] items) implements CompiledCueBatch {
         @Override public boolean isEmpty() { return items.length == 0; }
     }
 
-    private final FxBudget budget;
+    private final com.aether.packet.fx.CuePlayer delegate;
     private final HudCompositor hud;
-    private final @Nullable ParticleEmitter particleEmitter;
-    private final @Nullable SpatialViewerTracker viewerTracker;
 
     public CuePlayer(FxBudget budget, HudCompositor hud) {
         this(budget, hud, null, null);
@@ -118,14 +93,12 @@ public final class CuePlayer {
             @Nullable PacketDispatcher dispatcher,
             @Nullable SpatialViewerTracker viewerTracker
     ) {
-        this.budget = budget;
+        this.delegate = new com.aether.packet.fx.CuePlayer(budget, dispatcher, viewerTracker);
         this.hud = hud;
-        this.particleEmitter = dispatcher != null ? new ParticleEmitter(dispatcher) : null;
-        this.viewerTracker = viewerTracker;
     }
 
     public FxBudget budget() {
-        return budget;
+        return delegate.budget();
     }
 
     /** Flattens and compiles a cue list once during behavior compilation (expanding {@code ref:} up to depth 4). */
@@ -154,13 +127,14 @@ public final class CuePlayer {
         }
     }
 
-    private static @Nullable CompiledCue compileOne(CueSpec cue, CompileContext cctx) {
+    private @Nullable CompiledCue compileOne(CueSpec cue, CompileContext cctx) {
         ParamReader pr = cctx.params(cue.params());
         CuePriority prio = cue.priority();
         return switch (cue.kind()) {
             case PARTICLE -> {
                 Object rawType = pr.raw("type", "value");
-                BoundValue<Particle> particle = cctx.value(rawType != null ? rawType : "CRIT", Particle.CRIT, CuePlayer::resolveParticle);
+                BoundValue<Particle> particle = cctx.value(
+                        rawType != null ? rawType : "CRIT", Particle.CRIT, com.aether.packet.fx.CuePlayer::resolveParticle);
                 ParticleShape shape = ParticleShape.parse(pr.lower("shape", "point"));
                 boolean groundBelow = false;
                 Object staticData = null;
@@ -184,62 +158,77 @@ public final class CuePlayer {
                         staticData = new Particle.DustOptions(c, 1.0f);
                     }
                 }
+                BoundNumber<VarScope> bPoints = pr.num("points", "count", 8.0);
+                BoundNumber<VarScope> bRadius = pr.num("radius", 1.2);
+                BoundNumber<VarScope> bSpeed = pr.num("speed", 0.02);
+                BoundNumber<VarScope> bHeight = pr.num("height", 2.2);
+                BoundNumber<VarScope> bSpread = pr.num("spread", 0.25);
+                String staticName = staticP != null ? staticP.name().toLowerCase(Locale.ROOT) : null;
+                boolean packetSupported = delegate.supportsPacketParticle(staticName);
+                ParticleSpec staticSpec = null;
+                int staticPointCount = -1;
+                if (packetSupported && !groundBelow && bSpeed.isConstant()) {
+                    if (shape != ParticleShape.POINT) {
+                        staticSpec = com.aether.packet.fx.CuePlayer.buildPacketParticleSpec(
+                                staticP, staticName, staticData, 1, 0.0, bSpeed.constantValue());
+                    } else if (bPoints.isConstant() && bSpread.isConstant()) {
+                        staticPointCount = Math.max(1, (int) Math.round(bPoints.constantValue()));
+                        staticSpec = com.aether.packet.fx.CuePlayer.buildPacketParticleSpec(
+                                staticP, staticName, staticData, staticPointCount, bSpread.constantValue(), bSpeed.constantValue());
+                    }
+                }
                 yield new CompiledCue(
-                        CueKind.PARTICLE, prio, particle, shape,
-                        pr.num("points", "count", 8.0),
-                        pr.num("radius", 1.2),
-                        pr.num("speed", 0.02),
-                        pr.num("height", 2.2),
-                        pr.num("spread", 0.25),
+                        CueKind.PARTICLE, prio, particle, staticName, packetSupported, staticSpec, staticPointCount, shape,
+                        bPoints, bRadius, bSpeed, bHeight, bSpread,
                         groundBelow, staticData, null,
-                        BoundNumber.ZERO, BoundNumber.ZERO,
+                        BoundNumber.zero(), BoundNumber.zero(),
                         BoundText.EMPTY, BoundText.EMPTY,
-                        BoundNumber.ZERO, -1, -1, -1,
-                        BoundNumber.ZERO, BoundNumber.ZERO, BoundNumber.ZERO
+                        BoundNumber.zero(), -1, -1, -1,
+                        BoundNumber.zero(), BoundNumber.zero(), BoundNumber.zero()
                 );
             }
             case SOUND -> {
                 Object rawId = pr.raw("id", "value");
                 if (rawId == null || rawId.toString().isBlank()) yield null;
-                BoundValue<ResolvedSound> sound = cctx.value(rawId, null, CuePlayer::parseSound);
+                BoundValue<ResolvedSound> sound = cctx.value(rawId, null, com.aether.packet.fx.CuePlayer::parseSound);
                 yield new CompiledCue(
-                        CueKind.SOUND, prio, null, ParticleShape.POINT,
-                        BoundNumber.ZERO, BoundNumber.ZERO, BoundNumber.ZERO, BoundNumber.ZERO, BoundNumber.ZERO,
+                        CueKind.SOUND, prio, null, null, false, null, -1, ParticleShape.POINT,
+                        BoundNumber.zero(), BoundNumber.zero(), BoundNumber.zero(), BoundNumber.zero(), BoundNumber.zero(),
                         false, null, sound,
                         pr.num("volume", 0.8).clamped(0.0, 4.0),
                         pr.num("pitch", 1.0).clamped(0.5, 2.0),
                         BoundText.EMPTY, BoundText.EMPTY,
-                        BoundNumber.ZERO, -1, -1, -1,
-                        BoundNumber.ZERO, BoundNumber.ZERO, BoundNumber.ZERO
+                        BoundNumber.zero(), -1, -1, -1,
+                        BoundNumber.zero(), BoundNumber.zero(), BoundNumber.zero()
                 );
             }
             case ACTIONBAR -> {
                 Object rawText = pr.raw("value", "text");
                 if (rawText == null) rawText = pr.raw("title");
                 yield new CompiledCue(
-                        CueKind.ACTIONBAR, prio, null, ParticleShape.POINT,
-                        BoundNumber.ZERO, BoundNumber.ZERO, BoundNumber.ZERO, BoundNumber.ZERO, BoundNumber.ZERO,
+                        CueKind.ACTIONBAR, prio, null, null, false, null, -1, ParticleShape.POINT,
+                        BoundNumber.zero(), BoundNumber.zero(), BoundNumber.zero(), BoundNumber.zero(), BoundNumber.zero(),
                         false, null, null,
-                        BoundNumber.ZERO, BoundNumber.ZERO,
+                        BoundNumber.zero(), BoundNumber.zero(),
                         cctx.text(rawText, ""), BoundText.EMPTY,
                         pr.millis("duration", 2000L), -1, -1, -1,
-                        BoundNumber.ZERO, BoundNumber.ZERO, BoundNumber.ZERO
+                        BoundNumber.zero(), BoundNumber.zero(), BoundNumber.zero()
                 );
             }
             case TITLE -> {
                 Object rawTitle = pr.raw("title", "value");
                 if (rawTitle == null) rawTitle = pr.raw("text");
-                BoundNumber fadeIn = pr.millis("fade-in", 200L);
-                BoundNumber stay = pr.millis("stay", 1600L);
-                BoundNumber fadeOut = pr.millis("fade-out", 300L);
+                BoundNumber<VarScope> fadeIn = pr.millis("fade-in", 200L);
+                BoundNumber<VarScope> stay = pr.millis("stay", 1600L);
+                BoundNumber<VarScope> fadeOut = pr.millis("fade-out", 300L);
                 boolean constTimes = fadeIn.isConstant() && stay.isConstant() && fadeOut.isConstant();
                 yield new CompiledCue(
-                        CueKind.TITLE, prio, null, ParticleShape.POINT,
-                        BoundNumber.ZERO, BoundNumber.ZERO, BoundNumber.ZERO, BoundNumber.ZERO, BoundNumber.ZERO,
+                        CueKind.TITLE, prio, null, null, false, null, -1, ParticleShape.POINT,
+                        BoundNumber.zero(), BoundNumber.zero(), BoundNumber.zero(), BoundNumber.zero(), BoundNumber.zero(),
                         false, null, null,
-                        BoundNumber.ZERO, BoundNumber.ZERO,
+                        BoundNumber.zero(), BoundNumber.zero(),
                         cctx.text(rawTitle, ""), pr.text("subtitle", ""),
-                        BoundNumber.ZERO,
+                        BoundNumber.zero(),
                         constTimes ? msToTicks(fadeIn.constantValue()) : -1,
                         constTimes ? msToTicks(stay.constantValue()) : -1,
                         constTimes ? msToTicks(fadeOut.constantValue()) : -1,
@@ -257,8 +246,27 @@ public final class CuePlayer {
         VarScope vars = ctx.vars();
         for (CompiledCue cc : cb.items) {
             switch (cc.kind) {
-                case PARTICLE -> playParticle(cc, origin, endPoint, ctx, vars, bucket);
-                case SOUND -> playSound(cc, origin, ctx, vars);
+                case PARTICLE -> {
+                    Particle particle = cc.particle != null ? cc.particle.resolve(ctx) : null;
+                    if (particle == null) continue;
+                    int reqPoints = Math.max(1, (int) Math.round(cc.points.eval(vars)));
+                    double radius = cc.radius.eval(vars);
+                    double speed = cc.speed.eval(vars);
+                    double height = cc.shape == ParticleShape.HELIX ? cc.height.eval(vars) : 0.0;
+                    double spread = cc.shape == ParticleShape.POINT ? cc.spread.eval(vars) : 0.0;
+                    delegate.playParticle(
+                            cc.priority, particle, cc.staticParticleName, cc.staticPacketSupported,
+                            cc.staticPacketSpec, cc.staticPointCount, cc.shape,
+                            reqPoints, radius, speed, height, spread,
+                            cc.groundBelow, cc.staticParticleData, origin, endPoint, bucket
+                    );
+                }
+                case SOUND -> {
+                    ResolvedSound rs = cc.sound != null ? cc.sound.resolve(ctx) : null;
+                    if (rs != null) {
+                        delegate.playSound(rs, origin, (float) cc.volume.eval(vars), (float) cc.pitch.eval(vars));
+                    }
+                }
                 case ACTIONBAR -> {
                     if (actor != null && hud != null) {
                         Component comp = cc.text.evalComponent(ctx);
@@ -282,270 +290,12 @@ public final class CuePlayer {
         }
     }
 
+    @Nullable List<User> nearbyViewers(World world, double x, double y, double z) {
+        return delegate.nearbyViewers(world, x, y, z);
+    }
+
     private static int msToTicks(double ms) {
         if (!Double.isFinite(ms) || ms <= 0.0) return 0;
         return (int) Math.min(Integer.MAX_VALUE, Math.round(ms / 50.0));
-    }
-
-    private void playParticle(CompiledCue cc, Location origin, @Nullable Location endPoint, InvocationContext ctx, VarScope vars, long bucket) {
-        World world = origin.getWorld();
-        Particle particle = cc.particle != null ? cc.particle.resolve(ctx) : null;
-        if (world == null || particle == null) return;
-
-        int reqPoints = Math.max(1, (int) Math.round(cc.points.eval(vars)));
-        int points = budget.allocatePoints(cc.priority, reqPoints, bucket);
-        if (points <= 0) return;
-
-        double radius = cc.radius.eval(vars);
-        double speed = cc.speed.eval(vars);
-        Object extraData = cc.groundBelow ? sampleGroundBelow(origin) : cc.staticParticleData;
-        double ox = origin.getX();
-        double oy = origin.getY();
-        double oz = origin.getZ();
-
-        if (particleEmitter != null && viewerTracker != null) {
-            String particleName = particle.name().toLowerCase(Locale.ROOT);
-            if (particleEmitter.resolveParticleType(particleName) != null) {
-                List<User> viewers = nearbyViewers(world, ox, oy, oz);
-                if (viewers != null && !viewers.isEmpty()) {
-                    if (cc.shape == ParticleShape.POINT) {
-                        double spread = cc.spread.eval(vars);
-                        ParticleSpec spec = packetParticleSpec(particle, particleName, extraData, points, spread, speed);
-                        if (spec != null) {
-                            particleEmitter.emit(viewers, spec, ox, oy + 0.5, oz);
-                            return;
-                        }
-                    } else {
-                        ParticleSpec spec = packetParticleSpec(particle, particleName, extraData, 1, 0.0, speed);
-                        if (spec != null) {
-                            double height = cc.shape == ParticleShape.HELIX ? cc.height.eval(vars) : 0.0;
-                            List<Vector3d> shapePoints = buildShapePoints(
-                                    cc.shape, points, ox, oy, oz, radius, height, origin, endPoint);
-                            particleEmitter.emitAtPoints(viewers, spec, shapePoints);
-                            return;
-                        }
-                    }
-                }
-            }
-        }
-
-        switch (cc.shape) {
-            case RING -> {
-                double step = (Math.PI * 2.0) / points;
-                for (int i = 0; i < points; i++) {
-                    double a = i * step;
-                    spawnSafe(world, particle, ox + Math.cos(a) * radius, oy + 0.15, oz + Math.sin(a) * radius, 1, 0, 0, 0, speed, extraData);
-                }
-            }
-            case HELIX -> {
-                double height = cc.height.eval(vars);
-                int denom = Math.max(1, points - 1);
-                for (int i = 0; i < points; i++) {
-                    double t = (double) i / denom;
-                    double a = t * Math.PI * 4.0;
-                    spawnSafe(world, particle, ox + Math.cos(a) * radius, oy + t * height, oz + Math.sin(a) * radius, 1, 0, 0, 0, speed, extraData);
-                }
-            }
-            case SPHERE -> {
-                double golden = Math.PI * (3.0 - Math.sqrt(5.0));
-                int denom = Math.max(1, points - 1);
-                for (int i = 0; i < points; i++) {
-                    double y = 1.0 - (i / (double) denom) * 2.0;
-                    double r = Math.sqrt(Math.max(0.0, 1.0 - y * y));
-                    double theta = golden * i;
-                    spawnSafe(world, particle, ox + Math.cos(theta) * r * radius, oy + 1.0 + y * radius, oz + Math.sin(theta) * r * radius, 1, 0, 0, 0, speed, extraData);
-                }
-            }
-            case LINE -> {
-                double toX, toY, toZ;
-                if (endPoint != null) {
-                    toX = endPoint.getX();
-                    toY = endPoint.getY();
-                    toZ = endPoint.getZ();
-                } else {
-                    var dir = origin.getDirection();
-                    double len = Math.max(2.0, radius);
-                    toX = ox + dir.getX() * len;
-                    toY = oy + dir.getY() * len;
-                    toZ = oz + dir.getZ() * len;
-                }
-                int denom = Math.max(1, points - 1);
-                double dx = (toX - ox) / denom;
-                double dy = (toY - oy) / denom;
-                double dz = (toZ - oz) / denom;
-                for (int i = 0; i < points; i++) {
-                    spawnSafe(world, particle, ox + dx * i, oy + dy * i, oz + dz * i, 1, 0, 0, 0, speed, extraData);
-                }
-            }
-            case POINT -> {
-                double spread = cc.spread.eval(vars);
-                spawnSafe(world, particle, ox, oy + 0.5, oz, points, spread, spread, spread, speed, extraData);
-            }
-        }
-    }
-
-    private static @Nullable ParticleSpec packetParticleSpec(
-            Particle particle,
-            String particleName,
-            @Nullable Object extraData,
-            int count,
-            double spread,
-            double speed
-    ) {
-        Class<?> dataType = particle.getDataType();
-        Color dustColor = null;
-        float dustSize = 1.0f;
-        Material blockMaterial = null;
-        if (dataType == Void.class) {
-            // no payload
-        } else if (dataType == Particle.DustOptions.class && extraData instanceof Particle.DustOptions dust) {
-            dustColor = dust.getColor();
-            dustSize = dust.getSize();
-        } else if (dataType == BlockData.class && extraData instanceof BlockData blockData) {
-            blockMaterial = blockData.getMaterial();
-        } else {
-            return null;
-        }
-        return new ParticleSpec(particleName, count, spread, spread, spread, speed, false,
-                dustColor, dustSize, blockMaterial, null);
-    }
-
-    private static List<Vector3d> buildShapePoints(
-            ParticleShape shape,
-            int points,
-            double ox,
-            double oy,
-            double oz,
-            double radius,
-            double height,
-            Location origin,
-            @Nullable Location endPoint
-    ) {
-        List<Vector3d> out = new ArrayList<>(points);
-        switch (shape) {
-            case RING -> {
-                double step = (Math.PI * 2.0) / points;
-                for (int i = 0; i < points; i++) {
-                    double a = i * step;
-                    out.add(new Vector3d(ox + Math.cos(a) * radius, oy + 0.15, oz + Math.sin(a) * radius));
-                }
-            }
-            case HELIX -> {
-                int denom = Math.max(1, points - 1);
-                for (int i = 0; i < points; i++) {
-                    double t = (double) i / denom;
-                    double a = t * Math.PI * 4.0;
-                    out.add(new Vector3d(ox + Math.cos(a) * radius, oy + t * height, oz + Math.sin(a) * radius));
-                }
-            }
-            case SPHERE -> {
-                double golden = Math.PI * (3.0 - Math.sqrt(5.0));
-                int denom = Math.max(1, points - 1);
-                for (int i = 0; i < points; i++) {
-                    double y = 1.0 - (i / (double) denom) * 2.0;
-                    double r = Math.sqrt(Math.max(0.0, 1.0 - y * y));
-                    double theta = golden * i;
-                    out.add(new Vector3d(ox + Math.cos(theta) * r * radius, oy + 1.0 + y * radius,
-                            oz + Math.sin(theta) * r * radius));
-                }
-            }
-            case LINE -> {
-                double toX, toY, toZ;
-                if (endPoint != null) {
-                    toX = endPoint.getX();
-                    toY = endPoint.getY();
-                    toZ = endPoint.getZ();
-                } else {
-                    var dir = origin.getDirection();
-                    double len = Math.max(2.0, radius);
-                    toX = ox + dir.getX() * len;
-                    toY = oy + dir.getY() * len;
-                    toZ = oz + dir.getZ() * len;
-                }
-                int denom = Math.max(1, points - 1);
-                double dx = (toX - ox) / denom;
-                double dy = (toY - oy) / denom;
-                double dz = (toZ - oz) / denom;
-                for (int i = 0; i < points; i++) {
-                    out.add(new Vector3d(ox + dx * i, oy + dy * i, oz + dz * i));
-                }
-            }
-            case POINT -> out.add(new Vector3d(ox, oy + 0.5, oz));
-        }
-        return out;
-    }
-
-    @Nullable List<User> nearbyViewers(World world, double x, double y, double z) {
-        SpatialViewerTracker tracker = this.viewerTracker;
-        if (tracker == null) {
-            return null;
-        }
-        UUID worldId = world.getUID();
-        if (worldId == null) {
-            return List.of();
-        }
-        List<WorldSpatialGrid.ViewerEntry> entries = tracker.queryNearbyViewers(worldId, x, y, z, 32.0);
-        if (entries.isEmpty()) {
-            return List.of();
-        }
-        List<User> users = new ArrayList<>(entries.size());
-        for (int i = 0, size = entries.size(); i < size; i++) {
-            WorldSpatialGrid.ViewerEntry entry = entries.get(i);
-            if (entry != null && entry.user() != null) {
-                users.add(entry.user());
-            }
-        }
-        return users;
-    }
-
-    private void playSound(CompiledCue cc, Location origin, InvocationContext ctx, VarScope vars) {
-        World world = origin.getWorld();
-        ResolvedSound rs = cc.sound != null ? cc.sound.resolve(ctx) : null;
-        if (world == null || rs == null || (rs.sound == null && rs.fallbackKey.isEmpty())) return;
-        float vol = (float) cc.volume.eval(vars);
-        float pitch = (float) cc.pitch.eval(vars);
-        if (rs.sound != null) {
-            world.playSound(origin, rs.sound, vol, pitch);
-        } else {
-            world.playSound(origin, rs.fallbackKey, vol, pitch);
-        }
-    }
-
-    private static BlockData sampleGroundBelow(Location origin) {
-        BlockData below = origin.getWorld().getBlockData(origin.getBlockX(), (int) Math.floor(origin.getY() - 0.6), origin.getBlockZ());
-        return below.getMaterial().isAir() ? Material.STONE.createBlockData() : below;
-    }
-
-    private static void spawnSafe(World w, Particle p, double x, double y, double z, int count,
-                                  double ox, double oy, double oz, double speed, @Nullable Object data) {
-        if (p.getDataType() == Void.class) {
-            w.spawnParticle(p, x, y, z, count, ox, oy, oz, speed);
-        } else if (data != null && p.getDataType().isInstance(data)) {
-            w.spawnParticle(p, x, y, z, count, ox, oy, oz, speed, data);
-        }
-    }
-
-    private static @Nullable Particle resolveParticle(String raw) {
-        if (raw == null || raw.isBlank()) return null;
-        try {
-            return Particle.valueOf(raw.trim().toUpperCase(Locale.ROOT).replace('-', '_'));
-        } catch (IllegalArgumentException ex) {
-            return null;
-        }
-    }
-
-    private static @Nullable ResolvedSound parseSound(String raw) {
-        if (raw == null || raw.isBlank()) return null;
-        String trimmed = raw.trim();
-        Sound sound = null;
-        if (Bukkit.getServer() != null) {
-            String keyStr = trimmed.toLowerCase(Locale.ROOT);
-            if (!keyStr.contains(".")) keyStr = keyStr.replace('_', '.');
-            NamespacedKey key = keyStr.contains(":") ? NamespacedKey.fromString(keyStr) : NamespacedKey.minecraft(keyStr);
-            if (key != null) {
-                sound = RegistryAccess.registryAccess().getRegistry(RegistryKey.SOUND_EVENT).get(key);
-            }
-        }
-        return new ResolvedSound(sound, trimmed.toLowerCase(Locale.ROOT).replace('_', '.'));
     }
 }

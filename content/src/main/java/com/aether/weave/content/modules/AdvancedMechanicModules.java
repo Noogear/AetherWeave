@@ -1,15 +1,18 @@
 package com.aether.weave.content.modules;
 
+import com.aether.math.bound.BoundNumber;
 import com.aether.weave.api.WeaveKey;
-import com.aether.weave.api.spi.BoundNumber;
 import com.aether.weave.api.spi.BoundValues.BoundValue;
-import com.aether.weave.api.spi.ParamReader;
+import com.aether.weave.api.spi.ParamKey;
+import com.aether.action.meta.ParamType;
+import com.aether.action.meta.RefKinds;
 import com.aether.weave.api.spi.PrimitiveMetadata;
 import com.aether.weave.api.spi.PrimitiveMetadata.Category;
 import com.aether.weave.api.spi.PrimitiveMetadata.MechanicModule;
 import com.aether.weave.api.spi.PrimitiveMetadata.StrandRegistry;
 import com.aether.weave.api.spi.StrandRuntime.CompileContext;
 import com.aether.weave.api.spi.StrandRuntime.CompiledEffect;
+import com.aether.weave.api.spi.StrandRuntime.VarScope;
 import com.aether.weave.api.spi.StrandRuntime.WeaveServices;
 import com.aether.weave.api.spi.WeaveCapabilities.CorpsePoolCapability;
 import com.aether.weave.api.spi.WeaveCapabilities.ItemEscrowCapability;
@@ -89,17 +92,19 @@ public final class AdvancedMechanicModules {
                 Material.NETHER_PORTAL, Material.REINFORCED_DEEPSLATE, Material.TRIAL_SPAWNER, Material.VAULT
         );
 
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_MAX_BLOCKS = ParamKey.formula("max-blocks", ctx -> 9.0 + ctx.activeLevel() * 6.0);
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_REACH = ParamKey.formula("reach", ctx -> 7.0 + ctx.activeLevel() * 1.0);
+
         @Override public WeaveKey id() { return ID; }
         @Override public PrimitiveMetadata metadata() {
-            return PrimitiveMetadata.simple(Category.MODULE, ID.asString(), "Flood-fill planar surface block swapper", false);
+            return PrimitiveMetadata.of(Category.MODULE, ID.asString(), "Flood-fill planar surface block swapper", null,
+                    PARAM_MAX_BLOCKS, PARAM_REACH);
         }
 
         @Override
         public CompiledEffect compile(Map<String, Object> config, CompileContext cctx) {
-            ParamReader pr = cctx.params(config);
-            int level = cctx.activeLevel();
-            BoundNumber maxBlocksNum = pr.num("max-blocks", 9.0 + level * 6.0).clamped(1.0, 49.0);
-            BoundNumber maxDistNum = pr.num("reach", 7.0 + level * 1.0).clamped(4.0, 14.0);
+            BoundNumber<VarScope> maxBlocksNum = PARAM_MAX_BLOCKS.read(config, cctx).clamped(1.0, 49.0);
+            BoundNumber<VarScope> maxDistNum = PARAM_REACH.read(config, cctx).clamped(4.0, 14.0);
             PlacedBlockCapability boundPlaced = cctx.capability(PlacedBlockCapability.class);
             return (ctx, _) -> {
                 Player p = ctx.actor();
@@ -243,14 +248,17 @@ public final class AdvancedMechanicModules {
     private static final class BlockRotatorModule implements MechanicModule {
         private static final WeaveKey ID = WeaveKey.of("weave", "block_rotator");
 
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_REACH = ParamKey.formula("reach", ctx -> 6.0 + ctx.activeLevel() * 1.0);
+
         @Override public WeaveKey id() { return ID; }
         @Override public PrimitiveMetadata metadata() {
-            return PrimitiveMetadata.simple(Category.MODULE, ID.asString(), "Rotates directional, orientable, and slab blocks", false);
+            return PrimitiveMetadata.of(Category.MODULE, ID.asString(), "Rotates directional, orientable, and slab blocks", null,
+                    PARAM_REACH);
         }
 
         @Override
         public CompiledEffect compile(Map<String, Object> config, CompileContext cctx) {
-            BoundNumber reachNum = cctx.params(config).num("reach", 6.0 + cctx.activeLevel() * 1.0).clamped(4.0, 12.0);
+            BoundNumber<VarScope> reachNum = PARAM_REACH.read(config, cctx).clamped(4.0, 12.0);
             return (ctx, _) -> {
                 Player p = ctx.actor();
                 WeaveServices svc = ctx.services();
@@ -301,18 +309,21 @@ public final class AdvancedMechanicModules {
     private static final class VoidCloudModule implements MechanicModule {
         private static final WeaveKey ID = WeaveKey.of("weave", "void_cloud");
 
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_RADIUS = ParamKey.formula("radius", 1.0);
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_DURATION = ParamKey.formula("duration", ctx -> 100.0 + ctx.activeLevel() * 25.0);
+        private static final ParamKey<String> PARAM_MATERIAL = ParamKey.string("material", "WHITE_STAINED_GLASS");
+
         @Override public WeaveKey id() { return ID; }
         @Override public PrimitiveMetadata metadata() {
-            return PrimitiveMetadata.simple(Category.MODULE, ID.asString(), "Spawns a temporary void-safety cloud platform beneath the player", false);
+            return PrimitiveMetadata.of(Category.MODULE, ID.asString(), "Spawns a temporary void-safety cloud platform beneath the player", null,
+                    PARAM_RADIUS, PARAM_DURATION, PARAM_MATERIAL);
         }
 
         @Override
         public CompiledEffect compile(Map<String, Object> config, CompileContext cctx) {
-            ParamReader pr = cctx.params(config);
-            int level = cctx.activeLevel();
-            BoundNumber radiusNum = pr.num("radius", 1.0).clamped(0.0, 2.0);
-            BoundNumber durNum = pr.num("duration", 100.0 + level * 25.0).clamped(40.0, 300.0);
-            Material mat = Material.matchMaterial(pr.str("material", "WHITE_STAINED_GLASS").toUpperCase(java.util.Locale.ROOT));
+            BoundNumber<VarScope> radiusNum = PARAM_RADIUS.read(config, cctx).clamped(0.0, 2.0);
+            BoundNumber<VarScope> durNum = PARAM_DURATION.read(config, cctx).clamped(40.0, 300.0);
+            Material mat = Material.matchMaterial(PARAM_MATERIAL.read(config, cctx).toUpperCase(java.util.Locale.ROOT));
             Material cloudMat = (mat != null && mat.isBlock()) ? mat : Material.WHITE_STAINED_GLASS;
             TempBlockCapability boundTemp = cctx.capability(TempBlockCapability.class);
             return (ctx, _) -> {
@@ -355,19 +366,23 @@ public final class AdvancedMechanicModules {
     private static final class ThrowingAxeModule implements MechanicModule {
         private static final WeaveKey ID = WeaveKey.of("weave", "throwing_axe");
 
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_DAMAGE = ParamKey.formula("damage", ctx -> 7.0 + ctx.activeLevel() * 2.5);
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_RANGE = ParamKey.formula("range", ctx -> 14.0 + ctx.activeLevel() * 2.0);
+        private static final ParamKey<BoundValue<Integer>> PARAM_ELEMENT = ParamKey.damageType("element");
+
         @Override public WeaveKey id() { return ID; }
         @Override public PrimitiveMetadata metadata() {
-            return PrimitiveMetadata.simple(Category.MODULE, ID.asString(), "Boomerang throwing axe with item escrow", false);
+            return PrimitiveMetadata.of(Category.MODULE, ID.asString(), "Boomerang throwing axe with item escrow", null,
+                    PARAM_DAMAGE, PARAM_RANGE, PARAM_ELEMENT);
         }
 
         @Override
         public CompiledEffect compile(Map<String, Object> config, CompileContext cctx) {
-            ParamReader pr = cctx.params(config);
-            int level = cctx.activeLevel();
-            BoundNumber dmgNum = pr.num("damage", 7.0 + level * 2.5);
-            BoundNumber rangeNum = pr.num("range", 14.0 + level * 2.0).clamped(8.0, 28.0);
+            BoundNumber<VarScope> dmgNum = PARAM_DAMAGE.read(config, cctx);
+            BoundNumber<VarScope> rangeNum = PARAM_RANGE.read(config, cctx).clamped(8.0, 28.0);
             int defElem = cctx.defaultDamageTypeSlot();
-            BoundValue<Integer> elemSlot = pr.damageType("element", defElem);
+            BoundValue<Integer> elemSlot = PARAM_ELEMENT.read(config, cctx);
+            String sourceSkill = (cctx.skillId() != null ? cctx.skillId() : ID).asString();
             ItemEscrowCapability boundEscrow = cctx.capability(ItemEscrowCapability.class);
             return (ctx, _) -> {
                 Player p = ctx.actor();
@@ -395,7 +410,7 @@ public final class AdvancedMechanicModules {
                 });
                 origin.getWorld().playSound(origin, Sound.ITEM_TRIDENT_THROW, 0.9f, 1.1f);
                 Set<UUID> hit = ConcurrentHashMap.newKeySet();
-                stepAxe(svc, escrow, p, display, origin, dir, 0, maxSteps, false, dmg, elem, token, creative, hit);
+                stepAxe(svc, escrow, p, display, origin, dir, 0, maxSteps, false, dmg, elem, token, creative, hit, sourceSkill, ctx.sourceTag());
                 return 1;
             };
         }
@@ -403,7 +418,7 @@ public final class AdvancedMechanicModules {
         private void stepAxe(
                 WeaveServices svc, @Nullable ItemEscrowCapability escrow, Player owner, ItemDisplay display,
                 Location pos, Vector dir, int step, int maxSteps, boolean returning, double dmg, int elemSlot,
-                String token, boolean creative, Set<UUID> hit
+                String token, boolean creative, Set<UUID> hit, String sourceSkill, @Nullable String sourceTag
         ) {
             Runnable releaseEscrow = () -> {
                 if (!creative && escrow != null) escrow.returnItem(owner.getUniqueId(), token);
@@ -445,13 +460,13 @@ public final class AdvancedMechanicModules {
                 for (Entity e : nextPos.getWorld().getNearbyEntities(nextPos, 1.2, 1.2, 1.2)) {
                     if (e instanceof LivingEntity le && !le.getUniqueId().equals(owner.getUniqueId())
                             && hit.add(le.getUniqueId()) && svc.canDamageEntity(owner, le)) {
-                        svc.dealSkillDamage(owner, le, dmg, elemSlot, "skill.foraging.throwing_axe");
+                        svc.dealSkillDamage(owner, le, dmg, elemSlot, -1, 0.0, sourceSkill, sourceTag);
                     }
                 }
             }
             final boolean fr = nextRet;
             svc.scheduleEntityLater(display, 1L,
-                    () -> stepAxe(svc, escrow, owner, display, nextPos, dir, step + 1, maxSteps, fr, dmg, elemSlot, token, creative, hit),
+                    () -> stepAxe(svc, escrow, owner, display, nextPos, dir, step + 1, maxSteps, fr, dmg, elemSlot, token, creative, hit, sourceSkill, sourceTag),
                     releaseEscrow);
         }
     }
@@ -460,14 +475,17 @@ public final class AdvancedMechanicModules {
     private static final class TrajectorySightModule implements MechanicModule {
         private static final WeaveKey ID = WeaveKey.of("weave", "trajectory_sight");
 
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_STEPS = ParamKey.formula("steps", ctx -> 22.0 + ctx.activeLevel() * 3.0);
+
         @Override public WeaveKey id() { return ID; }
         @Override public PrimitiveMetadata metadata() {
-            return PrimitiveMetadata.simple(Category.MODULE, ID.asString(), "Private single-viewer bow parabola preview", false);
+            return PrimitiveMetadata.of(Category.MODULE, ID.asString(), "Private single-viewer bow parabola preview", null,
+                    PARAM_STEPS);
         }
 
         @Override
         public CompiledEffect compile(Map<String, Object> config, CompileContext cctx) {
-            BoundNumber stepsNum = cctx.params(config).num("steps", 22.0 + cctx.activeLevel() * 3.0).clamped(10.0, 36.0);
+            BoundNumber<VarScope> stepsNum = PARAM_STEPS.read(config, cctx).clamped(10.0, 36.0);
             PrivateVisualCapability boundVis = cctx.capability(PrivateVisualCapability.class);
             return (ctx, _) -> {
                 Player p = ctx.actor();
@@ -504,22 +522,32 @@ public final class AdvancedMechanicModules {
     private static final class CorpseExplosionModule implements MechanicModule {
         private static final WeaveKey ID = WeaveKey.of("weave", "corpse_explosion");
 
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_SEARCH_RADIUS = ParamKey.formula("search-radius", ctx -> 10.0 + ctx.activeLevel() * 2.0);
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_BLAST_RADIUS = ParamKey.formula("blast-radius", ctx -> 3.5 + ctx.activeLevel() * 0.4);
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_MAX_CORPSES = ParamKey.formula("max-corpses", ctx -> 2.0 + ctx.activeLevel());
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_DAMAGE = ParamKey.formula("damage", ctx -> 8.0 + ctx.activeLevel() * 3.0);
+        private static final ParamKey<BoundValue<Integer>> PARAM_ELEMENT = ParamKey.of(com.aether.action.meta.ParamSpec.ref("element", false, RefKinds.WEAVE_DAMAGE_TYPE),
+                (raw, ctx) -> {
+                    int slot = ctx.damageTypeSlot("void");
+                    return ctx.damageType(raw, slot < 0 ? ctx.defaultDamageTypeSlot() : slot);
+                });
+
         @Override public WeaveKey id() { return ID; }
         @Override public PrimitiveMetadata metadata() {
-            return PrimitiveMetadata.simple(Category.MODULE, ID.asString(), "Detonates nearby spatial corpse markers", false);
+            return PrimitiveMetadata.of(Category.MODULE, ID.asString(), "Detonates nearby spatial corpse markers", null,
+                    PARAM_SEARCH_RADIUS, PARAM_BLAST_RADIUS, PARAM_MAX_CORPSES, PARAM_DAMAGE, PARAM_ELEMENT);
         }
 
         @Override
         public CompiledEffect compile(Map<String, Object> config, CompileContext cctx) {
-            ParamReader pr = cctx.params(config);
-            int level = cctx.activeLevel();
-            BoundNumber searchRNum = pr.num("search-radius", 10.0 + level * 2.0);
-            BoundNumber blastRNum = pr.num("blast-radius", 3.5 + level * 0.4);
-            BoundNumber maxCorpsesNum = pr.num("max-corpses", 2.0 + level).clamped(1.0, Double.POSITIVE_INFINITY);
-            BoundNumber dmgNum = pr.num("damage", 8.0 + level * 3.0);
+            BoundNumber<VarScope> searchRNum = PARAM_SEARCH_RADIUS.read(config, cctx);
+            BoundNumber<VarScope> blastRNum = PARAM_BLAST_RADIUS.read(config, cctx);
+            BoundNumber<VarScope> maxCorpsesNum = PARAM_MAX_CORPSES.read(config, cctx).clamped(1.0, Double.POSITIVE_INFINITY);
+            BoundNumber<VarScope> dmgNum = PARAM_DAMAGE.read(config, cctx);
             int voidSlot = cctx.damageTypeSlot("void");
             int fallbackElem = voidSlot >= 0 ? voidSlot : cctx.defaultDamageTypeSlot();
-            BoundValue<Integer> elemSlot = pr.damageType("element", fallbackElem);
+            BoundValue<Integer> elemSlot = PARAM_ELEMENT.read(config, cctx);
+            String sourceSkill = (cctx.skillId() != null ? cctx.skillId() : ID).asString();
             CorpsePoolCapability boundCorpses = cctx.capability(CorpsePoolCapability.class);
             return (ctx, _) -> {
                 Player p = ctx.actor();
@@ -540,7 +568,7 @@ public final class AdvancedMechanicModules {
                     cLoc.getWorld().playSound(cLoc, Sound.ENTITY_GENERIC_EXPLODE, 0.8f, 1.3f);
                     for (Entity e : cLoc.getWorld().getNearbyEntities(cLoc, blastR, blastR, blastR)) {
                         if (e instanceof LivingEntity le && !le.getUniqueId().equals(p.getUniqueId()) && svc.canDamageEntity(p, le)) {
-                            svc.dealSkillDamage(p, le, dmg, elem, "skill.tragoul.corpse_explosion");
+                            svc.dealSkillDamage(ctx, p, le, dmg, elem, -1, 0.0, sourceSkill, ctx.sourceTag());
                             totalHits++;
                         }
                     }
@@ -554,19 +582,23 @@ public final class AdvancedMechanicModules {
     private static final class BoneLanceModule implements MechanicModule {
         private static final WeaveKey ID = WeaveKey.of("weave", "bone_lance");
 
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_COUNT = ParamKey.formula("count", ctx -> 2.0 + ctx.activeLevel());
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_DAMAGE = ParamKey.formula("damage", ctx -> 6.0 + ctx.activeLevel() * 2.2);
+        private static final ParamKey<BoundValue<Integer>> PARAM_ELEMENT = ParamKey.damageType("element");
+
         @Override public WeaveKey id() { return ID; }
         @Override public PrimitiveMetadata metadata() {
-            return PrimitiveMetadata.simple(Category.MODULE, ID.asString(), "Consumes corpses to fire homing bone lances", false);
+            return PrimitiveMetadata.of(Category.MODULE, ID.asString(), "Consumes corpses to fire homing bone lances", null,
+                    PARAM_COUNT, PARAM_DAMAGE, PARAM_ELEMENT);
         }
 
         @Override
         public CompiledEffect compile(Map<String, Object> config, CompileContext cctx) {
-            ParamReader pr = cctx.params(config);
-            int level = cctx.activeLevel();
-            BoundNumber countNum = pr.num("count", 2.0 + level).clamped(1.0, Double.POSITIVE_INFINITY);
-            BoundNumber dmgNum = pr.num("damage", 6.0 + level * 2.2);
+            BoundNumber<VarScope> countNum = PARAM_COUNT.read(config, cctx).clamped(1.0, Double.POSITIVE_INFINITY);
+            BoundNumber<VarScope> dmgNum = PARAM_DAMAGE.read(config, cctx);
             int defElem = cctx.defaultDamageTypeSlot();
-            BoundValue<Integer> elemSlot = pr.damageType("element", defElem);
+            BoundValue<Integer> elemSlot = PARAM_ELEMENT.read(config, cctx);
+            String sourceSkill = (cctx.skillId() != null ? cctx.skillId() : ID).asString();
             CorpsePoolCapability boundCorpses = cctx.capability(CorpsePoolCapability.class);
             return (ctx, _) -> {
                 Player p = ctx.actor();
@@ -591,7 +623,7 @@ public final class AdvancedMechanicModules {
                         cur.getWorld().spawnParticle(Particle.WHITE_ASH, cur, 3, 0.08, 0.08, 0.08, 0.0);
                         cur.add(inc);
                     }
-                    svc.dealSkillDamage(p, target, dmg, elem, "skill.tragoul.bone_lance");
+                    svc.dealSkillDamage(ctx, p, target, dmg, elem, -1, 0.0, sourceSkill, ctx.sourceTag());
                     src.getWorld().playSound(src, Sound.ENTITY_SKELETON_SHOOT, 0.8f, 1.4f);
                     fired++;
                 }
@@ -617,19 +649,23 @@ public final class AdvancedMechanicModules {
         private static final WeaveKey ID = WeaveKey.of("weave", "grapple_throw");
         private final ConcurrentHashMap<UUID, UUID> heldTarget = new ConcurrentHashMap<>();
 
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_THROW_POWER = ParamKey.formula("throw-power", ctx -> 1.35 + ctx.activeLevel() * 0.2);
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_DAMAGE = ParamKey.formula("damage", ctx -> 6.0 + ctx.activeLevel() * 2.5);
+        private static final ParamKey<BoundValue<Integer>> PARAM_ELEMENT = ParamKey.damageType("element");
+
         @Override public WeaveKey id() { return ID; }
         @Override public PrimitiveMetadata metadata() {
-            return PrimitiveMetadata.simple(Category.MODULE, ID.asString(), "Two-step unarmed grab and directional throw", false);
+            return PrimitiveMetadata.of(Category.MODULE, ID.asString(), "Two-step unarmed grab and directional throw", null,
+                    PARAM_THROW_POWER, PARAM_DAMAGE, PARAM_ELEMENT);
         }
 
         @Override
         public CompiledEffect compile(Map<String, Object> config, CompileContext cctx) {
-            ParamReader pr = cctx.params(config);
-            int level = cctx.activeLevel();
-            BoundNumber powerNum = pr.num("throw-power", 1.35 + level * 0.2);
-            BoundNumber dmgNum = pr.num("damage", 6.0 + level * 2.5);
+            BoundNumber<VarScope> powerNum = PARAM_THROW_POWER.read(config, cctx);
+            BoundNumber<VarScope> dmgNum = PARAM_DAMAGE.read(config, cctx);
             int defElem = cctx.defaultDamageTypeSlot();
-            BoundValue<Integer> elemSlot = pr.damageType("element", defElem);
+            BoundValue<Integer> elemSlot = PARAM_ELEMENT.read(config, cctx);
+            String sourceSkill = (cctx.skillId() != null ? cctx.skillId() : ID).asString();
             return (ctx, _) -> {
                 Player p = ctx.actor();
                 WeaveServices svc = ctx.services();
@@ -647,7 +683,7 @@ public final class AdvancedMechanicModules {
                         } else {
                             svc.scheduleEntity(le, () -> { if (le.isValid()) le.setVelocity(launch); });
                         }
-                        svc.dealSkillDamage(p, le, dmg, elem, "skill.unarmed.grapple");
+                        svc.dealSkillDamage(ctx, p, le, dmg, elem, -1, 0.0, sourceSkill, ctx.sourceTag());
                         p.getWorld().playSound(p.getLocation(), Sound.ENTITY_IRON_GOLEM_ATTACK, 0.9f, 0.9f);
                         svc.sendLocalizedActionBar(p, "grapple", "module.grapple-thrown", 1500L);
                         return 1;
@@ -692,14 +728,17 @@ public final class AdvancedMechanicModules {
         private static final WeaveKey ID = WeaveKey.of("weave", "pearl_rebound");
         private static final NamespacedKey REBOUNDED_KEY = new NamespacedKey("aetherweave", "pearl_rebounded");
 
+        private static final ParamKey<Boolean> PARAM_IGNORE_SNEAKING = ParamKey.bool("ignore-sneaking", true);
+
         @Override public WeaveKey id() { return ID; }
         @Override public PrimitiveMetadata metadata() {
-            return PrimitiveMetadata.simple(Category.MODULE, ID.asString(), "Bounces ender pearl off solid surfaces", false);
+            return PrimitiveMetadata.of(Category.MODULE, ID.asString(), "Bounces ender pearl off solid surfaces", null,
+                    PARAM_IGNORE_SNEAKING);
         }
 
         @Override
         public CompiledEffect compile(Map<String, Object> config, CompileContext cctx) {
-            boolean ignoreSneaking = cctx.params(config).bool("ignore-sneaking", true);
+            boolean ignoreSneaking = PARAM_IGNORE_SNEAKING.read(config, cctx);
             return (ctx, _) -> {
                 Player p = ctx.actor();
                 if (ignoreSneaking && p.isSneaking()) return 0;

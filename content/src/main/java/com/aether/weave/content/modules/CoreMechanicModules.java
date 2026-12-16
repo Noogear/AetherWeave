@@ -1,15 +1,18 @@
 package com.aether.weave.content.modules;
 
+import com.aether.math.bound.BoundNumber;
 import com.aether.weave.api.WeaveKey;
-import com.aether.weave.api.spi.BoundNumber;
 import com.aether.weave.api.spi.BoundValues.BoundValue;
-import com.aether.weave.api.spi.ParamReader;
+import com.aether.weave.api.spi.ParamKey;
+import com.aether.action.meta.ParamType;
+import com.aether.action.meta.RefKinds;
 import com.aether.weave.api.spi.PrimitiveMetadata;
 import com.aether.weave.api.spi.PrimitiveMetadata.Category;
 import com.aether.weave.api.spi.PrimitiveMetadata.MechanicModule;
 import com.aether.weave.api.spi.PrimitiveMetadata.StrandRegistry;
 import com.aether.weave.api.spi.StrandRuntime.CompileContext;
 import com.aether.weave.api.spi.StrandRuntime.CompiledEffect;
+import com.aether.weave.api.spi.StrandRuntime.VarScope;
 import com.aether.weave.api.spi.WeaveCapabilities.DecoyCapability;
 import com.aether.weave.api.spi.WeaveCapabilities.PlacedBlockCapability;
 import org.bukkit.Bukkit;
@@ -56,19 +59,23 @@ public final class CoreMechanicModules {
     private static final class ShadowDecoyModule implements MechanicModule {
         private static final WeaveKey ID = WeaveKey.of("weave", "shadow_decoy");
 
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_ALLOW_SWAP = ParamKey.formula("allow-swap", ctx -> ctx.activeLevel() >= 2 ? 1.0 : 0.0);
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_DURATION = ParamKey.formula("duration", ctx -> 80.0 + ctx.activeLevel() * 30.0);
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_TAUNT_RADIUS = ParamKey.formula("taunt-radius", ctx -> 6.0 + ctx.activeLevel() * 1.5);
+        private static final ParamKey<String> PARAM_COUNTER = ParamKey.string("counter", "baits");
+
         @Override public WeaveKey id() { return ID; }
         @Override public PrimitiveMetadata metadata() {
-            return PrimitiveMetadata.simple(Category.MODULE, ID.asString(), "Taunting shadow decoy with optional swap", false);
+            return PrimitiveMetadata.of(Category.MODULE, ID.asString(), "Taunting shadow decoy with optional swap", null,
+                    PARAM_ALLOW_SWAP, PARAM_DURATION, PARAM_TAUNT_RADIUS, PARAM_COUNTER);
         }
 
         @Override
         public CompiledEffect compile(Map<String, Object> config, CompileContext cctx) {
-            ParamReader pr = cctx.params(config);
-            int level = cctx.activeLevel();
-            BoundNumber allowSwap = pr.boolNumber("allow-swap", level >= 2);
-            BoundNumber durationTicks = pr.num("duration", 80.0 + level * 30.0).clamped(20.0, Double.POSITIVE_INFINITY);
-            BoundNumber tauntRadius = pr.num("taunt-radius", 6.0 + level * 1.5).clamped(0.0, Double.POSITIVE_INFINITY);
-            String counter = pr.str("counter", "baits");
+            BoundNumber<VarScope> allowSwap = PARAM_ALLOW_SWAP.read(config, cctx);
+            BoundNumber<VarScope> durationTicks = PARAM_DURATION.read(config, cctx).clamped(20.0, Double.POSITIVE_INFINITY);
+            BoundNumber<VarScope> tauntRadius = PARAM_TAUNT_RADIUS.read(config, cctx).clamped(0.0, Double.POSITIVE_INFINITY);
+            String counter = PARAM_COUNTER.read(config, cctx);
             WeaveKey skillId = cctx.skillId();
             DecoyCapability boundCap = cctx.capability(DecoyCapability.class);
             return (ctx, _) -> {
@@ -100,17 +107,19 @@ public final class CoreMechanicModules {
         private static final WeaveKey ID = WeaveKey.of("weave", "chalk_fill");
         private final ConcurrentHashMap<UUID, Location> anchors = new ConcurrentHashMap<>();
 
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_MAX_BLOCKS = ParamKey.formula("max-blocks", ctx -> 16.0 + ctx.activeLevel() * 12.0);
+
         @Override public WeaveKey id() { return ID; }
         @Override public PrimitiveMetadata metadata() {
-            return PrimitiveMetadata.simple(Category.MODULE, ID.asString(), "Two-point selection inventory-backed block fill", false);
+            return PrimitiveMetadata.of(Category.MODULE, ID.asString(), "Two-point selection inventory-backed block fill", null,
+                    PARAM_MAX_BLOCKS);
         }
 
         @Override
         public CompiledEffect compile(Map<String, Object> config, CompileContext cctx) {
-            ParamReader pr = cctx.params(config);
             int hardMax = cctx.hardMaxBlocks();
             long maxVolume = cctx.chalkMaxVolume();
-            BoundNumber maxBlocksNum = pr.num("max-blocks", 16.0 + cctx.activeLevel() * 12.0).clamped(1.0, hardMax);
+            BoundNumber<VarScope> maxBlocksNum = PARAM_MAX_BLOCKS.read(config, cctx).clamped(1.0, hardMax);
             WeaveKey skillId = cctx.skillId();
             PlacedBlockCapability boundPlaced = cctx.capability(PlacedBlockCapability.class);
             return (ctx, _) -> {
@@ -185,17 +194,19 @@ public final class CoreMechanicModules {
         private record Anchor(Location loc, long expiresAtMs) {}
         private final ConcurrentHashMap<UUID, Anchor> anchors = new ConcurrentHashMap<>();
 
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_MAX_DISTANCE = ParamKey.formula("max-distance", ctx -> 24.0 + ctx.activeLevel() * 12.0);
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_DURATION_SECONDS = ParamKey.formula("duration-seconds", ctx -> 15.0 + ctx.activeLevel() * 5.0);
+
         @Override public WeaveKey id() { return ID; }
         @Override public PrimitiveMetadata metadata() {
-            return PrimitiveMetadata.simple(Category.MODULE, ID.asString(), "Paired short-range rift portal tether", false);
+            return PrimitiveMetadata.of(Category.MODULE, ID.asString(), "Paired short-range rift portal tether", null,
+                    PARAM_MAX_DISTANCE, PARAM_DURATION_SECONDS);
         }
 
         @Override
         public CompiledEffect compile(Map<String, Object> config, CompileContext cctx) {
-            ParamReader pr = cctx.params(config);
-            int level = cctx.activeLevel();
-            BoundNumber maxDistNum = pr.num("max-distance", 24.0 + level * 12.0).clamped(8.0, Double.POSITIVE_INFINITY);
-            BoundNumber durMsNum = pr.num("duration-seconds", 15.0 + level * 5.0).scaledBy(1000.0).clamped(3000.0, Double.POSITIVE_INFINITY);
+            BoundNumber<VarScope> maxDistNum = PARAM_MAX_DISTANCE.read(config, cctx).clamped(8.0, Double.POSITIVE_INFINITY);
+            BoundNumber<VarScope> durMsNum = PARAM_DURATION_SECONDS.read(config, cctx).scaledBy(1000.0).clamped(3000.0, Double.POSITIVE_INFINITY);
             WeaveKey skillId = cctx.skillId();
             return (ctx, _) -> {
                 Player p = ctx.actor();
@@ -230,17 +241,19 @@ public final class CoreMechanicModules {
     private static final class GrappleHookModule implements MechanicModule {
         private static final WeaveKey ID = WeaveKey.of("weave", "grapple_hook");
 
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_RANGE = ParamKey.formula("range", ctx -> 14.0 + ctx.activeLevel() * 4.0);
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_SPEED = ParamKey.formula("speed", ctx -> 1.15 + ctx.activeLevel() * 0.15);
+
         @Override public WeaveKey id() { return ID; }
         @Override public PrimitiveMetadata metadata() {
-            return PrimitiveMetadata.simple(Category.MODULE, ID.asString(), "Physics grapple hook velocity pull", false);
+            return PrimitiveMetadata.of(Category.MODULE, ID.asString(), "Physics grapple hook velocity pull", null,
+                    PARAM_RANGE, PARAM_SPEED);
         }
 
         @Override
         public CompiledEffect compile(Map<String, Object> config, CompileContext cctx) {
-            ParamReader pr = cctx.params(config);
-            int level = cctx.activeLevel();
-            BoundNumber rangeNum = pr.num("range", 14.0 + level * 4.0).clamped(6.0, 40.0);
-            BoundNumber speedNum = pr.num("speed", 1.15 + level * 0.15).clamped(0.6, 2.4);
+            BoundNumber<VarScope> rangeNum = PARAM_RANGE.read(config, cctx).clamped(6.0, 40.0);
+            BoundNumber<VarScope> speedNum = PARAM_SPEED.read(config, cctx).clamped(0.6, 2.4);
             return (ctx, _) -> {
                 Player p = ctx.actor();
                 RayTraceResult rt = p.rayTraceBlocks(rangeNum.eval(ctx.vars()));
@@ -260,20 +273,25 @@ public final class CoreMechanicModules {
     private static final class RicochetProjectileModule implements MechanicModule {
         private static final WeaveKey ID = WeaveKey.of("weave", "ricochet_projectile");
 
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_BOUNCES = ParamKey.formula("bounces", ctx -> 1.0 + ctx.activeLevel());
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_DAMAGE = ParamKey.formula("damage", ctx -> 6.0 + ctx.activeLevel() * 2.5);
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_RANGE = ParamKey.formula("range", 24.0);
+        private static final ParamKey<BoundValue<Integer>> PARAM_ELEMENT = ParamKey.damageType("element");
+
         @Override public WeaveKey id() { return ID; }
         @Override public PrimitiveMetadata metadata() {
-            return PrimitiveMetadata.simple(Category.MODULE, ID.asString(), "Wall-bouncing ricochet projectile", false);
+            return PrimitiveMetadata.of(Category.MODULE, ID.asString(), "Wall-bouncing ricochet projectile", null,
+                    PARAM_BOUNCES, PARAM_DAMAGE, PARAM_RANGE, PARAM_ELEMENT);
         }
 
         @Override
         public CompiledEffect compile(Map<String, Object> config, CompileContext cctx) {
-            ParamReader pr = cctx.params(config);
-            int level = cctx.activeLevel();
-            BoundNumber bouncesNum = pr.num("bounces", 1.0 + level).clamped(1.0, 6.0);
-            BoundNumber dmgNum = pr.num("damage", 6.0 + level * 2.5).clamped(1.0, Double.POSITIVE_INFINITY);
-            BoundNumber rangeNum = pr.num("range", 24.0).clamped(6.0, cctx.raycastMaxDistance());
+            BoundNumber<VarScope> bouncesNum = PARAM_BOUNCES.read(config, cctx).clamped(1.0, 6.0);
+            BoundNumber<VarScope> dmgNum = PARAM_DAMAGE.read(config, cctx).clamped(1.0, Double.POSITIVE_INFINITY);
+            BoundNumber<VarScope> rangeNum = PARAM_RANGE.read(config, cctx).clamped(6.0, cctx.raycastMaxDistance());
             int defElem = cctx.defaultDamageTypeSlot();
-            BoundValue<Integer> elemSlot = pr.damageType("element", defElem);
+            BoundValue<Integer> elemSlot = PARAM_ELEMENT.read(config, cctx);
+            String sourceSkill = (cctx.skillId() != null ? cctx.skillId() : ID).asString();
             return (ctx, _) -> {
                 Player p = ctx.actor();
                 int maxBounces = (int) Math.round(bouncesNum.eval(ctx.vars()));
@@ -309,7 +327,7 @@ public final class CoreMechanicModules {
                     for (Entity e : pos.getWorld().getNearbyEntities(pos, 0.75, 0.75, 0.75)) {
                         if (e instanceof LivingEntity le && !le.getUniqueId().equals(p.getUniqueId()) && hit.add(le.getUniqueId())) {
                             if (ctx.services().canDamageEntity(p, le)) {
-                                ctx.services().dealSkillDamage(p, le, dmg * (1.0 + bounces * 0.15), element, "weave.ricochet");
+                                ctx.services().dealSkillDamage(ctx, p, le, dmg * (1.0 + bounces * 0.15), element, -1, 0.0, sourceSkill, ctx.sourceTag());
                                 hits++;
                             }
                         }
@@ -324,21 +342,25 @@ public final class CoreMechanicModules {
     private static final class EnchantRerollModule implements MechanicModule {
         private static final WeaveKey ID = WeaveKey.of("weave", "enchant_reroll");
 
+        private static final ParamKey<String> PARAM_COUNTER = ParamKey.string("counter", "rerolls");
+
         @Override public WeaveKey id() { return ID; }
         @Override public PrimitiveMetadata metadata() {
-            return PrimitiveMetadata.simple(Category.MODULE, ID.asString(), "Refreshes player enchantment table offer seed", false);
+            return PrimitiveMetadata.of(Category.MODULE, ID.asString(), "Refreshes player enchantment table offer seed", null,
+                    PARAM_COUNTER);
         }
 
         @Override
         public CompiledEffect compile(Map<String, Object> config, CompileContext cctx) {
             WeaveKey skillId = cctx.skillId();
+            String counter = PARAM_COUNTER.read(config, cctx);
             return (ctx, _) -> {
                 Player p = ctx.actor();
                 p.setEnchantmentSeed(ThreadLocalRandom.current().nextInt());
                 p.getWorld().playSound(p.getLocation(), Sound.BLOCK_ENCHANTMENT_TABLE_USE, 0.8f, 1.35f);
                 p.getWorld().spawnParticle(Particle.ENCHANT, p.getEyeLocation(), 18, 0.6, 0.5, 0.6, 0.4);
                 ctx.services().sendLocalizedActionBar(p, "ench_reroll", "module.enchant-rerolled", 2200L);
-                if (skillId != null) ctx.services().incrementCounter(p.getUniqueId(), skillId, "rerolls", 1.0);
+                if (skillId != null) ctx.services().incrementCounter(p.getUniqueId(), skillId, counter, 1.0);
                 return 1;
             };
         }
@@ -348,18 +370,21 @@ public final class CoreMechanicModules {
     private static final class BlinkModule implements MechanicModule {
         private static final WeaveKey ID = WeaveKey.of("weave", "blink");
 
+        private static final ParamKey<BoundNumber<VarScope>> PARAM_DISTANCE = ParamKey.formula("distance", ctx -> 8.0 + ctx.activeLevel() * 3.0);
+        private static final ParamKey<Boolean> PARAM_SAFE_GROUND = ParamKey.bool("safe-ground", true);
+
         @Override public WeaveKey id() { return ID; }
         @Override public PrimitiveMetadata metadata() {
-            return PrimitiveMetadata.simple(Category.MODULE, ID.asString(), "Precision safe spatial blink", false);
+            return PrimitiveMetadata.of(Category.MODULE, ID.asString(), "Precision safe spatial blink", null,
+                    PARAM_DISTANCE, PARAM_SAFE_GROUND);
         }
 
         @Override
         public CompiledEffect compile(Map<String, Object> config, CompileContext cctx) {
-            ParamReader pr = cctx.params(config);
             double limit = Math.max(3.0, cctx.blinkMaxDistance());
-            BoundNumber distNum = pr.num("distance", 8.0 + cctx.activeLevel() * 3.0).clamped(3.0, limit);
-            boolean safeGround = pr.has("safe-ground")
-                    ? pr.bool("safe-ground", true)
+            BoundNumber<VarScope> distNum = PARAM_DISTANCE.read(config, cctx).clamped(3.0, limit);
+            boolean safeGround = config.containsKey("safe-ground")
+                    ? PARAM_SAFE_GROUND.read(config, cctx)
                     : !"air".equalsIgnoreCase(cctx.preferenceChoice("mode", "safe"));
             WeaveKey skillId = cctx.skillId();
             return (ctx, _) -> {

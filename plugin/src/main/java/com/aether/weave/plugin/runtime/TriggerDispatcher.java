@@ -1,5 +1,7 @@
 package com.aether.weave.plugin.runtime;
 
+import com.aether.trigger.bus.DynamicEventMapper;
+import com.aether.weave.api.model.DomainDefinitions.EventMappingSpec;
 import com.aether.weave.api.model.TriggerSpec;
 import com.aether.weave.api.spi.PrimitiveMetadata.StrandRegistry;
 import com.aether.weave.api.spi.StrandRuntime.TriggerAdapter;
@@ -8,6 +10,7 @@ import com.aether.weave.api.spi.StrandRuntime.TriggerSink;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.runtime.CompiledBehaviorPlan;
 import com.aether.weave.engine.runtime.CompiledPlayerWeave;
+import com.aether.weave.engine.runtime.CoreEffect;
 import com.aether.weave.plugin.runtime.triggers.BuiltinTriggerChannels;
 import com.aether.weave.plugin.sandbox.WorldSandboxService;
 import org.bukkit.Bukkit;
@@ -18,6 +21,8 @@ import org.bukkit.event.Event;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.function.Supplier;
 
@@ -42,7 +47,7 @@ public final class TriggerDispatcher implements TriggerSink, AutoCloseable {
     private final WorldSandboxService worldSandbox;
     private final EventSubscriptionHub hub;
     private final BuiltinTriggerChannels builtinChannels;
-    private final EventMappingBinder eventMapper;
+    private final DynamicEventMapper eventMapper;
     private final Supplier<WeaveRegistrySnapshot> snapshotSupplier;
     private volatile int cachedTickSlot = -1;
 
@@ -59,7 +64,7 @@ public final class TriggerDispatcher implements TriggerSink, AutoCloseable {
             WorldSandboxService worldSandbox,
             EventSubscriptionHub hub,
             BuiltinTriggerChannels builtinChannels,
-            EventMappingBinder eventMapper,
+            DynamicEventMapper eventMapper,
             Supplier<WeaveRegistrySnapshot> snapshotSupplier
     ) {
         this.plugin = plugin;
@@ -93,7 +98,7 @@ public final class TriggerDispatcher implements TriggerSink, AutoCloseable {
         xpRouter.recompile(snapshot, support);
         hub.beginRebind(snapshot);
         builtinChannels.stageInto(hub, snapshot, this);
-        int mapped = eventMapper.stageInto(hub, snapshot, this::dispatchMappedEvent);
+        int mapped = bindMappedEvents(snapshot);
         int channels = hub.commit();
         int addons = 0;
         Set<String> active = snapshot.activeTriggerKeys();
@@ -104,6 +109,22 @@ public final class TriggerDispatcher implements TriggerSink, AutoCloseable {
             }
         }
         return new BindSummary(channels, mapped, addons);
+    }
+
+    private int bindMappedEvents(WeaveRegistrySnapshot snapshot) {
+        var mappings = snapshot.eventMappings();
+        if (mappings.isEmpty()) return 0;
+        Set<String> active = snapshot.activeTriggerKeys();
+        List<DynamicEventMapper.MappingSpec> specs = new ArrayList<>(mappings.size());
+        for (EventMappingSpec spec : mappings.values()) {
+            if (active.contains(spec.alias())) {
+                specs.add(new DynamicEventMapper.MappingSpec(
+                        spec.alias(), spec.eventClassName(), spec.playerGetter(),
+                        spec.targetGetter(), spec.damageGetter(), spec.priority(), spec.ignoreCancelled()));
+            }
+        }
+        if (specs.isEmpty()) return 0;
+        return eventMapper.bindAll(specs, snapshot.slots().triggers()::slotOf, hub::subscribe, hub::hasDemand, this::dispatchMappedEvent);
     }
 
     public void dispatchLifecycle(Player player, String phase) {
@@ -148,7 +169,7 @@ public final class TriggerDispatcher implements TriggerSink, AutoCloseable {
             double r = snap.runtimeRules().snareScanRadius();
             double ry = snap.runtimeRules().snareScanVerticalRadius();
             for (Entity near : player.getNearbyEntities(r, ry, r)) {
-                if (near instanceof LivingEntity le && Bukkit.isOwnedByCurrentRegion(le)) {
+                if (near instanceof LivingEntity le && (!CoreEffect.IS_FOLIA || Bukkit.isOwnedByCurrentRegion(le))) {
                     worldSandbox.triggerSnaresNear(le);
                 }
             }
@@ -184,15 +205,19 @@ public final class TriggerDispatcher implements TriggerSink, AutoCloseable {
         if (snap == null || bound == null || bound.plan() == null) return false;
         CompiledBehaviorPlan plan = bound.plan();
         String bKey = plan.behaviorKey();
-        TriggerSpec trig = bound.spec().trigger();
-        TriggerPayload payload = new TriggerPayload(player, "slot_cast");
-        if (trig instanceof TriggerSpec.Toggle) {
+        byte kind = plan.triggerKind();
+        if (kind == CompiledBehaviorPlan.TRIGGER_TOGGLE) {
             return toggles.toggle(player, session, snap, bound, bKey, this);
         }
-        if (trig instanceof TriggerSpec.Charge ch) {
-            return chargeMachine.handleInput(player, session, snap, bound, ch, bKey, payload);
+        TriggerPayload payload = EventSubscriptionHub.borrowPayload(player, "slot_cast", null);
+        try {
+            if (kind == CompiledBehaviorPlan.TRIGGER_CHARGE && bound.spec().trigger() instanceof TriggerSpec.Charge ch) {
+                return chargeMachine.handleInput(player, session, snap, bound, ch, bKey, payload);
+            }
+            return runner.execute(bound, session, payload);
+        } finally {
+            EventSubscriptionHub.releasePayload(payload);
         }
-        return runner.execute(bound, session, payload);
     }
 
     @Override
@@ -207,28 +232,22 @@ public final class TriggerDispatcher implements TriggerSink, AutoCloseable {
             CompiledPlayerWeave.BoundBehavior[] list = weave.behaviorsForTriggerSlot(slot);
             if (list.length > 0) {
                 long now = 0L;
-                boolean isBindInput = "drop_key".equals(payload.triggerKey)
-                        || "swap_hand".equals(payload.triggerKey)
-                        || "shift_swap_hand".equals(payload.triggerKey);
-                boolean isExclusiveActiveInput = isBindInput
-                        || "right_click".equals(payload.triggerKey)
-                        || "shift_right_click".equals(payload.triggerKey)
-                        || "left_click".equals(payload.triggerKey)
-                        || "shift_left_click".equals(payload.triggerKey)
-                        || "double_sneak".equals(payload.triggerKey);
+                int trigFlags = snap.triggerFlags(slot);
+                boolean isBindInput = (trigFlags & WeaveRegistrySnapshot.TRIGGER_FLAG_BIND_INPUT) != 0;
+                boolean isExclusiveActiveInput = (trigFlags & WeaveRegistrySnapshot.TRIGGER_FLAG_EXCLUSIVE_ACTIVE_INPUT) != 0;
                 boolean activeConsumed = false;
                 for (int i = 0; i < list.length; i++) {
                     CompiledPlayerWeave.BoundBehavior bb = list[i];
                     CompiledBehaviorPlan plan = bb.plan();
                     String bKey = plan != null ? plan.behaviorKey() : (bb.skill().id() + "#" + bb.spec().id());
-                    TriggerSpec trig = bb.spec().trigger();
-                    boolean isActiveKind = trig instanceof TriggerSpec.Toggle
-                            || trig instanceof TriggerSpec.Charge
-                            || trig instanceof TriggerSpec.ActiveInput;
+                    byte kind = plan != null ? plan.triggerKind() : triggerKindFallback(bb.spec().trigger());
+                    boolean isActiveKind = kind == CompiledBehaviorPlan.TRIGGER_ACTIVE_INPUT
+                            || kind == CompiledBehaviorPlan.TRIGGER_TOGGLE
+                            || kind == CompiledBehaviorPlan.TRIGGER_CHARGE;
                     if (isExclusiveActiveInput && activeConsumed && isActiveKind) {
                         continue;
                     }
-                    if (trig instanceof TriggerSpec.Toggle) {
+                    if (kind == CompiledBehaviorPlan.TRIGGER_TOGGLE) {
                         boolean matched = isBindInput && runner.matchesWhen(bb, session, payload);
                         if (toggles.toggle(player, session, snap, bb, bKey, this)) {
                             if (isBindInput) payload.cancelled = true;
@@ -239,7 +258,8 @@ public final class TriggerDispatcher implements TriggerSink, AutoCloseable {
                         }
                         continue;
                     }
-                    if (trig instanceof TriggerSpec.Charge ch) {
+                    if (kind == CompiledBehaviorPlan.TRIGGER_CHARGE) {
+                        TriggerSpec.Charge ch = (TriggerSpec.Charge) bb.spec().trigger();
                         boolean matched = isBindInput && runner.matchesWhen(bb, session, payload);
                         if (chargeMachine.handleInput(player, session, snap, bb, ch, bKey, payload)) {
                             if (isBindInput) payload.cancelled = true;
@@ -250,19 +270,22 @@ public final class TriggerDispatcher implements TriggerSink, AutoCloseable {
                         }
                         continue;
                     }
-                    if (trig instanceof TriggerSpec.ActiveInput ai && ai.isTwoStageReady()) {
-                        if (now == 0L) now = System.currentTimeMillis();
-                        if (ai.inputId().equals(payload.triggerKey) && !runner.canArmReady(bb, session, payload, now)) {
-                            continue;
+                    if (kind == CompiledBehaviorPlan.TRIGGER_ACTIVE_INPUT) {
+                        TriggerSpec.ActiveInput ai = (TriggerSpec.ActiveInput) bb.spec().trigger();
+                        if (ai.isTwoStageReady()) {
+                            if (now == 0L) now = System.currentTimeMillis();
+                            if (ai.inputId().equals(payload.triggerKey) && !runner.canArmReady(bb, session, payload, now)) {
+                                continue;
+                            }
+                            var decision = readyTracker.evaluate(player, bb, ai, bKey, payload.triggerKey, now);
+                            if (decision == ReadyWindowTracker.Decision.ARMED) {
+                                if (isBindInput) payload.cancelled = true;
+                                activeConsumed = true;
+                            }
+                            if (decision != ReadyWindowTracker.Decision.PROCEED) continue;
                         }
-                        var decision = readyTracker.evaluate(player, bb, ai, bKey, payload.triggerKey, now);
-                        if (decision == ReadyWindowTracker.Decision.ARMED) {
-                            if (isBindInput) payload.cancelled = true;
-                            activeConsumed = true;
-                        }
-                        if (decision != ReadyWindowTracker.Decision.PROCEED) continue;
                     }
-                    boolean matchedBind = isBindInput && trig instanceof TriggerSpec.ActiveInput && runner.matchesWhen(bb, session, payload);
+                    boolean matchedBind = isBindInput && kind == CompiledBehaviorPlan.TRIGGER_ACTIVE_INPUT && runner.matchesWhen(bb, session, payload);
                     boolean executed = runner.execute(bb, session, payload);
                     if (executed && isActiveKind) {
                         if (isBindInput) payload.cancelled = true;
@@ -276,6 +299,14 @@ public final class TriggerDispatcher implements TriggerSink, AutoCloseable {
             }
         }
         xpRouter.evaluate(player, session, snap, slot, payload);
+    }
+
+    private static byte triggerKindFallback(TriggerSpec trig) {
+        if (trig instanceof TriggerSpec.ActiveInput) return CompiledBehaviorPlan.TRIGGER_ACTIVE_INPUT;
+        if (trig instanceof TriggerSpec.Toggle) return CompiledBehaviorPlan.TRIGGER_TOGGLE;
+        if (trig instanceof TriggerSpec.Charge) return CompiledBehaviorPlan.TRIGGER_CHARGE;
+        if (trig instanceof TriggerSpec.Periodic) return CompiledBehaviorPlan.TRIGGER_PERIODIC;
+        return CompiledBehaviorPlan.TRIGGER_EVENT;
     }
 
     @Override

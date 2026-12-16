@@ -1,8 +1,9 @@
 package com.aether.weave.api.spi;
 
+import com.aether.math.bound.BoundNumber;
+import com.aether.runtime.stat.StatOperation;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.model.ModifierOp;
-import com.aether.weave.api.model.StatOperation;
 import com.aether.weave.api.model.WeaveSpecs.CueSpec;
 import com.aether.weave.api.model.WeaveSpecs.DeliverySpec;
 import com.aether.weave.api.model.WeaveSpecs.EffectNode;
@@ -47,6 +48,32 @@ public final class StrandRuntime {
      * Avoids outer kind/slot branching and exposes per-invocation memoized PlaceholderAPI slots.
      */
     public interface VarScope {
+        int VAR_HP = 0;
+        int VAR_MAX_HP = 1;
+        int VAR_HP_PCT = 2;
+        int VAR_FOOD = 3;
+        int VAR_Y = 4;
+        int VAR_EVENT_DAMAGE = 5;
+        int VAR_FALL_DISTANCE = 6;
+        int VAR_PLAYER_SPEED = 7;
+        int VAR_EXP_AMOUNT = 8;
+        int VAR_CHARGE_PCT = 9;
+        int VAR_COUNT_AMOUNT = 10;
+        int VAR_TARGET_HP = 11;
+        int VAR_TARGET_MAX_HP = 12;
+        int VAR_TARGET_HP_PCT = 13;
+        int VAR_DISTANCE = 14;
+        int VAR_TARGET_COUNT = 15;
+        int VAR_BOUNCE_INDEX = 16;
+        int VAR_STACKS = 17;
+        int VAR_STATE_CURRENT = 18;
+        int VAR_STATE_TRIGGER_COUNT = 19;
+        int VAR_STATE_REMAINDER = 20;
+        int VAR_LEVEL = 21;
+        int VAR_MASTER_LEVEL = 22;
+        int VAR_HELD_ENCHANT_COUNT = 23;
+        int VAR_ACTIVE_EFFECT_COUNT = 24;
+
         VarScope EMPTY = new VarScope() {};
 
         default double builtin(int varSlot) { return 0.0; }
@@ -57,6 +84,37 @@ public final class StrandRuntime {
         default double stateValue(String fullStateKey) { return 0.0; }
         default double papiDouble(int papiSlot) { return 0.0; }
         default @Nullable String papiString(int papiSlot) { return null; }
+
+        static int builtinSlot(String name) {
+            return switch (name) {
+                case "hp" -> VAR_HP;
+                case "max_hp" -> VAR_MAX_HP;
+                case "hp_pct" -> VAR_HP_PCT;
+                case "food" -> VAR_FOOD;
+                case "y" -> VAR_Y;
+                case "event_damage" -> VAR_EVENT_DAMAGE;
+                case "fall_distance" -> VAR_FALL_DISTANCE;
+                case "player_speed", "vel_speed" -> VAR_PLAYER_SPEED;
+                case "exp_amount" -> VAR_EXP_AMOUNT;
+                case "charge_pct", "bow_force" -> VAR_CHARGE_PCT;
+                case "count_amount" -> VAR_COUNT_AMOUNT;
+                case "target_hp" -> VAR_TARGET_HP;
+                case "target_max_hp" -> VAR_TARGET_MAX_HP;
+                case "target_hp_pct" -> VAR_TARGET_HP_PCT;
+                case "distance" -> VAR_DISTANCE;
+                case "target_count" -> VAR_TARGET_COUNT;
+                case "bounce_index" -> VAR_BOUNCE_INDEX;
+                case "stacks" -> VAR_STACKS;
+                case "state_current" -> VAR_STATE_CURRENT;
+                case "state_trigger_count" -> VAR_STATE_TRIGGER_COUNT;
+                case "state_remainder" -> VAR_STATE_REMAINDER;
+                case "level" -> VAR_LEVEL;
+                case "master_level" -> VAR_MASTER_LEVEL;
+                case "held_enchant_count" -> VAR_HELD_ENCHANT_COUNT;
+                case "active_effect_count" -> VAR_ACTIVE_EFFECT_COUNT;
+                default -> -1;
+            };
+        }
     }
 
     /** Reusable single-target fast-path bundle avoiding list allocation on 1v1 hits. */
@@ -81,6 +139,23 @@ public final class StrandRuntime {
             }
         }
 
+        /** Zero-allocation fast-path entity setter deferring {@link Entity#getLocation()} until {@link #resolvedLocation()}. */
+        public void setEntityLazy(@Nullable LivingEntity entity) {
+            clear();
+            singleEntity = entity;
+        }
+
+        /** Returns the explicit {@link #location}, or lazily resolves {@link #singleEntity}'s location if unset. */
+        public @Nullable Location resolvedLocation() {
+            if (location != null) return location;
+            if (singleEntity != null) {
+                Location loc = singleEntity.getLocation();
+                location = loc;
+                return loc;
+            }
+            return null;
+        }
+
         public int entityCount() {
             if (entities != null) return entities.size();
             return singleEntity != null ? 1 : 0;
@@ -102,7 +177,8 @@ public final class StrandRuntime {
             copy.singleEntity = this.singleEntity;
             copy.entities = this.entities != null ? new java.util.ArrayList<>(this.entities) : null;
             copy.blocks = this.blocks != null ? new java.util.ArrayList<>(this.blocks) : null;
-            copy.location = this.location != null ? this.location.clone() : null;
+            Location loc = this.location != null ? this.location : (this.singleEntity != null ? this.singleEntity.getLocation() : null);
+            copy.location = loc != null ? loc.clone() : null;
             return copy;
         }
 
@@ -185,6 +261,12 @@ public final class StrandRuntime {
         /** Reusable scratch target bundle safe strictly during the synchronous single-level invocation. */
         default TargetSet scratchTargets() { return new TargetSet(); }
 
+        /** Optional reusable scratch location A for synchronous zero-alloc coordinate reads (never retain across calls). */
+        default @Nullable Location scratchLocationA() { return null; }
+
+        /** Optional reusable scratch location B for synchronous zero-alloc coordinate reads (never retain across calls). */
+        default @Nullable Location scratchLocationB() { return null; }
+
         /** Forks an independent snapshot context for delayed or cross-region asynchronous continuations. */
         InvocationContext fork(String triggerKey, @Nullable LivingEntity primary, @Nullable Location origin, boolean freezeVars);
         WeaveServices services();
@@ -203,10 +285,10 @@ public final class StrandRuntime {
             return new ParamReader(raw, this);
         }
 
-        BoundNumber number(@Nullable Object raw, double fallback);
-        BoundNumber number(@Nullable Object raw, double fallback, boolean timeToTicks);
-        BoundNumber durationTicks(@Nullable Object raw, long fallbackTicks);
-        BoundNumber durationMillis(@Nullable Object raw, long fallbackMillis);
+        BoundNumber<VarScope> number(@Nullable Object raw, double fallback);
+        BoundNumber<VarScope> number(@Nullable Object raw, double fallback, boolean timeToTicks);
+        BoundNumber<VarScope> durationTicks(@Nullable Object raw, long fallbackTicks);
+        BoundNumber<VarScope> durationMillis(@Nullable Object raw, long fallbackMillis);
         BoundText text(@Nullable Object raw, String fallback);
         <T> BoundValue<T> value(@Nullable Object raw, @Nullable T fallback, Function<String, @Nullable T> parser);
 
@@ -229,6 +311,8 @@ public final class StrandRuntime {
         default String preferenceChoice(String prefKey, String fallback) { return fallback; }
         default double preferenceNumber(String prefKey, double fallback) { return fallback; }
         default boolean ignorePlacedBlocks() { return false; }
+        /** Active world name when compiling a player's per-world profile, or {@code null} if world-agnostic. */
+        default @Nullable String worldName() { return null; }
         default String fullStateKey(String localKey) {
             WeaveKey sid = skillId();
             return sid != null ? sid.asString() + ":" + localKey : localKey;
@@ -263,10 +347,11 @@ public final class StrandRuntime {
         default List<LivingEntity> queryEntitiesInSphere(Player actor, Location center, double radius, TeamFilter team, boolean excludePassive, int max, TargetSort sort) { return List.of(); }
         default @Nullable LivingEntity findNearestEnemy(Player actor, Location from, double radius, Set<UUID> excluded) { return null; }
         default boolean isWorldPvpEnabled(World world) { return true; }
-        default void dealSkillDamage(Player actor, LivingEntity target, double amount, int primaryElementSlot, int secondaryElementSlot, double convertRatio, String skillId, @Nullable String sourceTag) {}
-        default void dealSkillDamage(Player actor, LivingEntity target, double amount, int primaryElementSlot, @Nullable String sourceTag) {
-            dealSkillDamage(actor, target, amount, primaryElementSlot, -1, 0.0, "module", sourceTag);
+        default void dealSkillDamage(InvocationContext invocation, Player actor, LivingEntity target, double amount,
+                                     int primary, int secondary, double ratio, String skillId, @Nullable String tag) {
+            dealSkillDamage(actor, target, amount, primary, secondary, ratio, skillId, tag);
         }
+        default void dealSkillDamage(Player actor, LivingEntity target, double amount, int primaryElementSlot, int secondaryElementSlot, double convertRatio, String skillId, @Nullable String sourceTag) {}
         default boolean isInCombat(UUID playerId) { return false; }
         default boolean isAllyEntity(Player actor, LivingEntity target) { return actor.getUniqueId().equals(target.getUniqueId()); }
         default void grantFallImmunity(UUID playerId, long durationMs) {}
@@ -292,6 +377,7 @@ public final class StrandRuntime {
         default int rollLootPool(WeaveKey poolId, int skillLevel, Player actor, Location loc, boolean directInventory) { return 0; }
         default int triggerSkill(Player actor, WeaveKey skillId, InvocationContext parentCtx) { return 0; }
         default void playCues(CompiledCueBatch cues, Location origin, @Nullable Player actor, @Nullable Location endPoint, InvocationContext ctx) {}
+        default void executeAction(Player actor, com.aether.action.Action action) {}
         default void executeActionLine(Player actor, String actionLine) {}
         default void sendActionBarComponent(Player player, String channel, Component content, long durationMs) {}
         default void sendActionBar(Player player, String channel, String miniMessage, long durationMs) {}

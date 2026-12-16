@@ -1,5 +1,11 @@
 package com.aether.weave.engine.runtime;
 
+import com.aether.math.bound.BoundNumber;
+import com.aether.runtime.slot.IndexTable;
+import com.aether.text.placeholder.CompiledPapiSlot;
+import com.aether.text.placeholder.CompiledPlaceholderTemplate;
+import com.aether.text.placeholder.PapiSlotBinder;
+import com.aether.text.placeholder.PapiSlotCollector;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.model.BehaviorSpec;
 import com.aether.weave.api.model.SkillDefinition;
@@ -10,7 +16,6 @@ import com.aether.weave.api.model.WeaveSpecs.DeliverySpec;
 import com.aether.weave.api.model.WeaveSpecs.EffectNode;
 import com.aether.weave.api.model.WeaveSpecs.ModifierSpec;
 import com.aether.weave.api.model.WeaveSpecs.TargeterSpec;
-import com.aether.weave.api.spi.BoundNumber;
 import com.aether.weave.api.spi.BoundValues.BoundText;
 import com.aether.weave.api.spi.BoundValues.BoundValue;
 import com.aether.weave.api.spi.BoundValues.CompiledCueBatch;
@@ -29,9 +34,8 @@ import com.aether.weave.api.spi.StrandRuntime.InvocationContext;
 import com.aether.weave.api.spi.StrandRuntime.ModifierHandler;
 import com.aether.weave.api.spi.StrandRuntime.TargetSet;
 import com.aether.weave.api.spi.StrandRuntime.TargeterCompiler;
+import com.aether.weave.api.spi.StrandRuntime.VarScope;
 import com.aether.weave.engine.compile.FormulaBinder;
-import com.aether.weave.engine.compile.PapiBinding;
-import com.aether.weave.engine.compile.PapiBinding.CompiledPapiSlot;
 import com.aether.weave.engine.compile.SlotTables;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.registry.DefaultStrandRegistry;
@@ -68,13 +72,13 @@ public final class BehaviorPlanCompiler {
 
     private static final CompiledTargeter DEFAULT_TARGETER = (ctx, _) -> {
         TargetSet tb = ctx.scratchTargets();
-        tb.setEntity(ctx.primaryEntity() != null ? ctx.primaryEntity() : ctx.actor());
+        tb.setEntityLazy(ctx.primaryEntity() != null ? ctx.primaryEntity() : ctx.actor());
         return tb;
     };
 
     private static final CompiledTargeter SELF_TARGETER = (ctx, _) -> {
         TargetSet tb = ctx.scratchTargets();
-        tb.setEntity(ctx.actor());
+        tb.setEntityLazy(ctx.actor());
         return tb;
     };
 
@@ -126,7 +130,7 @@ public final class BehaviorPlanCompiler {
             return CompiledCueBatch.EMPTY;
         }
 
-        default @Nullable PapiBinding.TextRenderer textRenderer() {
+        default @Nullable PapiSlotBinder.TextRenderer textRenderer() {
             return null;
         }
 
@@ -148,12 +152,12 @@ public final class BehaviorPlanCompiler {
             Map<String, Double> constantVars,
             Map<String, String> dynamicVarExprs
     ) {
-        return newContextImpl(snapshot, registry, support, skill, behaviorId, activeLevel, preferenceBits, Map.of(), false, constantVars, dynamicVarExprs);
+        return newContextImpl(snapshot, registry, support, skill, behaviorId, activeLevel, preferenceBits, Map.of(), false, null, constantVars, dynamicVarExprs);
     }
 
     /** Extracts the deduplicated PAPI placeholder slots gathered while compiling against {@code ctx}. */
     public static CompiledPapiSlot[] collectedPapiSlots(CompileContext ctx) {
-        return ctx instanceof ContextImpl impl ? impl.papiCollector.toArray() : PapiBinding.EMPTY_SLOTS;
+        return ctx instanceof ContextImpl impl ? impl.papiCollector.toArray() : CompiledPapiSlot.EMPTY_ARRAY;
     }
 
     private static ContextImpl newContextImpl(
@@ -166,11 +170,12 @@ public final class BehaviorPlanCompiler {
             long preferenceBits,
             Map<String, Object> preferenceValues,
             boolean ignorePlacedBlocks,
+            @Nullable String worldName,
             Map<String, Double> constantVars,
             Map<String, String> dynamicVarExprs
     ) {
         SlotTables slots = snapshot.slots();
-        SlotTables.IndexTable prefSlots = skill != null ? slots.preferencesFor(skill.id()) : SlotTables.IndexTable.EMPTY;
+        IndexTable prefSlots = skill != null ? slots.preferencesFor(skill.id()) : IndexTable.EMPTY;
         return new ContextImpl(
                 snapshot,
                 registry,
@@ -182,6 +187,7 @@ public final class BehaviorPlanCompiler {
                 preferenceBits,
                 preferenceValues,
                 ignorePlacedBlocks,
+                worldName,
                 constantVars,
                 dynamicVarExprs,
                 slots,
@@ -199,11 +205,11 @@ public final class BehaviorPlanCompiler {
             long preferenceBits,
             Map<String, Double> constantVars,
             Map<String, String> dynamicVarExprs,
-            @Nullable BoundNumber cooldownOverride,
+            @Nullable BoundNumber<VarScope> cooldownOverride,
             int charges
     ) {
         return compileBehavior(snapshot, registry, support, skill, spec, activeLevel, preferenceBits, Map.of(),
-                constantVars, dynamicVarExprs, cooldownOverride, charges);
+                null, constantVars, dynamicVarExprs, cooldownOverride, charges);
     }
 
     public static CompiledBehaviorPlan compileBehavior(
@@ -217,12 +223,31 @@ public final class BehaviorPlanCompiler {
             Map<String, Object> preferenceValues,
             Map<String, Double> constantVars,
             Map<String, String> dynamicVarExprs,
-            @Nullable BoundNumber cooldownOverride,
+            @Nullable BoundNumber<VarScope> cooldownOverride,
+            int charges
+    ) {
+        return compileBehavior(snapshot, registry, support, skill, spec, activeLevel, preferenceBits, preferenceValues,
+                null, constantVars, dynamicVarExprs, cooldownOverride, charges);
+    }
+
+    public static CompiledBehaviorPlan compileBehavior(
+            WeaveRegistrySnapshot snapshot,
+            StrandRegistry registry,
+            @Nullable Support support,
+            SkillDefinition skill,
+            BehaviorSpec spec,
+            int activeLevel,
+            long preferenceBits,
+            Map<String, Object> preferenceValues,
+            @Nullable String worldName,
+            Map<String, Double> constantVars,
+            Map<String, String> dynamicVarExprs,
+            @Nullable BoundNumber<VarScope> cooldownOverride,
             int charges
     ) {
         String behaviorKey = skill.id() + "#" + spec.id();
         ContextImpl ctx = newContextImpl(snapshot, registry, support, skill, spec.id(), activeLevel, preferenceBits,
-                preferenceValues != null ? preferenceValues : Map.of(), spec.antiAbuse().ignorePlaced(), constantVars, dynamicVarExprs);
+                preferenceValues != null ? preferenceValues : Map.of(), spec.antiAbuse().ignorePlaced(), worldName, constantVars, dynamicVarExprs);
 
         CompiledCondition[] when = ctx.conditions(spec.when());
         boolean alwaysFalse = when.length == 1 && when[0] == CompiledCondition.ALWAYS_FALSE;
@@ -238,9 +263,9 @@ public final class BehaviorPlanCompiler {
         }
 
         boolean hasCooldown = !spec.cooldown().isEmpty();
-        BoundNumber cooldownTicks = cooldownOverride != null
+        BoundNumber<VarScope> cooldownTicks = cooldownOverride != null
                 ? cooldownOverride
-                : (hasCooldown ? ctx.durationTicks(spec.cooldown().durationFormula(), 0L) : BoundNumber.ZERO);
+                : (hasCooldown ? ctx.durationTicks(spec.cooldown().durationFormula(), 0L) : BoundNumber.zero());
         if (cooldownTicks.isConstant() && cooldownTicks.constantValue() <= 0.0) {
             hasCooldown = false;
         }
@@ -252,7 +277,7 @@ public final class BehaviorPlanCompiler {
         } else {
             List<ResourceCost> rcList = new ArrayList<>(spec.cost().resources().size());
             for (var e : spec.cost().resources().entrySet()) {
-                BoundNumber amt = ctx.number(e.getValue(), 0.0);
+                BoundNumber<VarScope> amt = ctx.number(e.getValue(), 0.0);
                 if (amt.isConstant() && amt.constantValue() <= 0.0) continue;
                 int rSlot = snapshot.slots().resources().slotOf(e.getKey());
                 rcList.add(new ResourceCost(rSlot, e.getKey(), amt));
@@ -261,19 +286,28 @@ public final class BehaviorPlanCompiler {
         }
 
         ItemCost[] itemCosts = parseItemCosts(spec.cost().items());
-        BoundNumber healthCost = spec.cost().healthFormula() != null
+        BoundNumber<VarScope> healthCost = spec.cost().healthFormula() != null
                 ? ctx.number(spec.cost().healthFormula(), 0.0).clamped(0.0, Double.POSITIVE_INFINITY)
-                : BoundNumber.ZERO;
-        BoundNumber foodCost = spec.cost().foodFormula() != null
+                : BoundNumber.zero();
+        BoundNumber<VarScope> foodCost = spec.cost().foodFormula() != null
                 ? ctx.number(spec.cost().foodFormula(), 0.0).clamped(0.0, Double.POSITIVE_INFINITY)
-                : BoundNumber.ZERO;
-        BoundNumber expCost = spec.cost().expFormula() != null
+                : BoundNumber.zero();
+        BoundNumber<VarScope> expCost = spec.cost().expFormula() != null
                 ? ctx.number(spec.cost().expFormula(), 0.0).clamped(0.0, Double.POSITIVE_INFINITY)
-                : BoundNumber.ZERO;
+                : BoundNumber.zero();
         boolean hasDirectCost = !(healthCost.isConstant() && healthCost.constantValue() <= 0.0)
                 || !(foodCost.isConstant() && foodCost.constantValue() <= 0.0)
                 || !(expCost.isConstant() && expCost.constantValue() <= 0.0);
-        boolean hasCost = resCosts.length > 0 || itemCosts.length > 0 || hasDirectCost;
+        boolean hasItemCost = itemCosts.length > 0;
+        boolean hasCost = resCosts.length > 0 || hasItemCost || hasDirectCost;
+
+        byte triggerKind = switch (spec.trigger()) {
+            case TriggerSpec.ActiveInput _ -> CompiledBehaviorPlan.TRIGGER_ACTIVE_INPUT;
+            case TriggerSpec.Toggle _ -> CompiledBehaviorPlan.TRIGGER_TOGGLE;
+            case TriggerSpec.Charge _ -> CompiledBehaviorPlan.TRIGGER_CHARGE;
+            case TriggerSpec.Periodic _ -> CompiledBehaviorPlan.TRIGGER_PERIODIC;
+            default -> CompiledBehaviorPlan.TRIGGER_EVENT;
+        };
 
         CompiledModifier[] modifiers;
         if (spec.modifiers().isEmpty()) {
@@ -316,15 +350,15 @@ public final class BehaviorPlanCompiler {
         AntiAbuseSpec abuse = spec.antiAbuse();
         boolean hasAntiAbuse = abuse.ignorePlaced() || abuse.ignoreInternalBreaks() || abuse.ignoreSpawner() || abuse.targetCooldownMs() > 0L;
         boolean emitSkillCast = !"skill_cast".equals(trigKey) && !"preview".equals(trigKey) && !"tick".equals(trigKey)
-                && (spec.trigger() instanceof TriggerSpec.ActiveInput
-                || spec.trigger() instanceof TriggerSpec.Charge
-                || spec.trigger() instanceof TriggerSpec.Toggle
+                && (triggerKind == CompiledBehaviorPlan.TRIGGER_ACTIVE_INPUT
+                || triggerKind == CompiledBehaviorPlan.TRIGGER_CHARGE
+                || triggerKind == CompiledBehaviorPlan.TRIGGER_TOGGLE
                 || hasCost);
         boolean fastDirect = !alwaysFalse && !hasAntiAbuse && spec.count() == null
                 && !hasCooldown && !hasCost && modifiers.length == 0
-                && compiledCues.isEmpty() && !(emitSkillCast && snapshot.usesTrigger("skill_cast")) && hasBody;
+                && compiledCues.isEmpty() && !(emitSkillCast && snapshot.usesSkillCastTrigger()) && hasBody;
 
-        BoundNumber countEvery = spec.count() == null ? BoundNumber.ONE
+        BoundNumber<VarScope> countEvery = spec.count() == null ? BoundNumber.one()
                 : (spec.count().everyFormula() != null
                         ? ctx.number(spec.count().everyFormula(), spec.count().every()).clamped(0.0001, Double.POSITIVE_INFINITY)
                         : BoundNumber.constant(spec.count().every()));
@@ -335,8 +369,11 @@ public final class BehaviorPlanCompiler {
                 cooldownTicks,
                 countEvery,
                 charges,
+                triggerKind,
                 hasCooldown,
                 hasCost,
+                hasDirectCost,
+                hasItemCost,
                 hasAntiAbuse,
                 alwaysFalse,
                 hasBody,
@@ -382,7 +419,17 @@ public final class BehaviorPlanCompiler {
         if (isInstant) {
             if (effects.length == 1 && after.length == 0) {
                 CompiledEffect single = effects[0];
-                return inv -> single.execute(inv, targeter.resolve(inv, null));
+                if (single instanceof CoreEffect.DamageMod dm) return inv -> dm.execute(inv, null);
+                if (single instanceof CoreEffect.Cancel c) return inv -> c.execute(inv, null);
+                if (single instanceof CoreEffect.Stat st) return inv -> st.execute(inv, null);
+                if (single instanceof CoreEffect.Velocity vel) return inv -> vel.execute(inv, null);
+                if (single instanceof CoreEffect.Damage d) return inv -> d.execute(inv, targeter.resolve(inv, null));
+                if (single instanceof CoreEffect.Heal h) return inv -> h.execute(inv, targeter.resolve(inv, null));
+                if (single instanceof CoreEffect.Shield sh) return inv -> sh.execute(inv, targeter.resolve(inv, null));
+                if (single instanceof CoreEffect.Tag t) return inv -> t.execute(inv, targeter.resolve(inv, null));
+                if (single instanceof CoreEffect.Potion p) return inv -> p.execute(inv, targeter.resolve(inv, null));
+                if (single instanceof CoreEffect.Impulse imp) return inv -> imp.execute(inv, targeter.resolve(inv, null));
+                return inv -> CoreEffect.dispatch(single, inv, targeter.resolve(inv, null));
             }
             if (after.length == 0) {
                 return inv -> executeAll(effects, inv, targeter.resolve(inv, null));
@@ -403,10 +450,10 @@ public final class BehaviorPlanCompiler {
     public static int executeAll(CompiledEffect[] effects, InvocationContext ctx, TargetSet targets) {
         int len = effects.length;
         if (len == 0) return 0;
-        if (len == 1) return effects[0].execute(ctx, targets);
+        if (len == 1) return CoreEffect.dispatch(effects[0], ctx, targets);
         int affected = 0;
         for (int i = 0; i < len; i++) {
-            affected += effects[i].execute(ctx, targets);
+            affected += CoreEffect.dispatch(effects[i], ctx, targets);
         }
         return affected;
     }
@@ -487,11 +534,12 @@ public final class BehaviorPlanCompiler {
         private final long preferenceBits;
         private final Map<String, Object> preferenceValues;
         private final boolean ignorePlacedBlocks;
+        private final @Nullable String worldName;
         private final Map<String, Double> constantVars;
         private final Map<String, String> dynamicVarExprs;
         private final SlotTables slots;
-        private final SlotTables.IndexTable prefSlots;
-        final PapiBinding.SlotCollector papiCollector = new PapiBinding.SlotCollector();
+        private final IndexTable prefSlots;
+        final PapiSlotCollector papiCollector = new PapiSlotCollector();
 
         ContextImpl(
                 WeaveRegistrySnapshot snapshot,
@@ -504,10 +552,11 @@ public final class BehaviorPlanCompiler {
                 long preferenceBits,
                 Map<String, Object> preferenceValues,
                 boolean ignorePlacedBlocks,
+                @Nullable String worldName,
                 Map<String, Double> constantVars,
                 Map<String, String> dynamicVarExprs,
                 SlotTables slots,
-                SlotTables.IndexTable prefSlots
+                IndexTable prefSlots
         ) {
             this.snapshot = snapshot;
             this.registry = registry;
@@ -520,6 +569,7 @@ public final class BehaviorPlanCompiler {
             this.preferenceBits = preferenceBits;
             this.preferenceValues = preferenceValues;
             this.ignorePlacedBlocks = ignorePlacedBlocks;
+            this.worldName = worldName;
             this.constantVars = constantVars;
             this.dynamicVarExprs = dynamicVarExprs;
             this.slots = slots;
@@ -534,35 +584,35 @@ public final class BehaviorPlanCompiler {
         @Override public Map<String, String> dynamicVarExprs() { return dynamicVarExprs; }
 
         @Override
-        public BoundNumber number(@Nullable Object raw, double fallback) {
+        public BoundNumber<VarScope> number(@Nullable Object raw, double fallback) {
             return FormulaBinder.bindObject(raw, fallback, false, constantVars, dynamicVarExprs, slots, prefSlots, preferenceBits, statePrefix, papiCollector);
         }
 
         @Override
-        public BoundNumber number(@Nullable Object raw, double fallback, boolean timeToTicks) {
+        public BoundNumber<VarScope> number(@Nullable Object raw, double fallback, boolean timeToTicks) {
             return FormulaBinder.bindObject(raw, fallback, timeToTicks, constantVars, dynamicVarExprs, slots, prefSlots, preferenceBits, statePrefix, papiCollector);
         }
 
         @Override
-        public BoundNumber durationTicks(@Nullable Object raw, long fallbackTicks) {
+        public BoundNumber<VarScope> durationTicks(@Nullable Object raw, long fallbackTicks) {
             return FormulaBinder.bindDurationTicks(raw, fallbackTicks, constantVars, dynamicVarExprs, slots, prefSlots, preferenceBits, statePrefix, papiCollector);
         }
 
         @Override
-        public BoundNumber durationMillis(@Nullable Object raw, long fallbackMillis) {
+        public BoundNumber<VarScope> durationMillis(@Nullable Object raw, long fallbackMillis) {
             return FormulaBinder.bindDurationMillis(raw, fallbackMillis, constantVars, dynamicVarExprs, slots, prefSlots, preferenceBits, statePrefix, papiCollector);
         }
 
         @Override
         public BoundText text(@Nullable Object raw, String fallback) {
             String str = raw != null ? raw.toString() : fallback;
-            return PapiBinding.compileText(str, constantVars, support.textRenderer());
+            return compileBoundText(str, constantVars, support.textRenderer());
         }
 
         @Override
         public <T> BoundValue<T> value(@Nullable Object raw, @Nullable T fallback, Function<String, @Nullable T> parser) {
             if (raw == null) return BoundValue.constant(fallback);
-            BoundText bt = PapiBinding.compileText(raw.toString().trim(), constantVars, support.textRenderer());
+            BoundText bt = compileBoundText(raw.toString().trim(), constantVars, support.textRenderer());
             if (bt.isStatic()) {
                 T parsed = parser.apply(bt.raw());
                 return BoundValue.constant(parsed != null ? parsed : fallback);
@@ -597,6 +647,69 @@ public final class BehaviorPlanCompiler {
             int open = s.indexOf('(');
             if (open > 0 && s.endsWith(")") && matchingCloseAtEnd(s, open)) {
                 String head = s.substring(0, open).trim();
+                if (head.equals("and") || head.equals("or") || head.equals("not")) {
+                    var parts = new ArrayList<String>();
+                    int start = open + 1, depth = 0;
+                    char quote = 0;
+                    for (int i = start; i < s.length() - 1; i++) {
+                        char ch = s.charAt(i);
+                        if (quote != 0) {
+                            if (ch == quote && s.charAt(i - 1) != '\\') quote = 0;
+                        } else if (ch == '"' || ch == 39) quote = ch;
+                        else if (ch == '(') depth++;
+                        else if (ch == ')') depth--;
+                        else if (ch == ',' && depth == 0) {
+                            parts.add(s.substring(start, i).trim());
+                            start = i + 1;
+                        }
+                    }
+                    parts.add(s.substring(start, s.length() - 1).trim());
+                    if (parts.stream().anyMatch(String::isEmpty)) return CompiledCondition.ALWAYS_FALSE;
+                    if (head.equals("or")) {
+                        List<CompiledCondition> branches = new ArrayList<>(parts.size());
+                        for (String part : parts) {
+                            CompiledCondition c = condition(part);
+                            if (c == CompiledCondition.ALWAYS_TRUE) return CompiledCondition.ALWAYS_TRUE;
+                            if (c != CompiledCondition.ALWAYS_FALSE) branches.add(c);
+                        }
+                        int n = branches.size();
+                        if (n == 0) return CompiledCondition.ALWAYS_FALSE;
+                        if (n == 1) return branches.getFirst();
+                        if (n == 2) {
+                            CompiledCondition a = branches.get(0);
+                            CompiledCondition b = branches.get(1);
+                            return (ctx, target) -> a.test(ctx, target) || b.test(ctx, target);
+                        }
+                        CompiledCondition[] arr = branches.toArray(CompiledCondition[]::new);
+                        return (ctx, target) -> {
+                            for (int i = 0; i < arr.length; i++) {
+                                if (arr[i].test(ctx, target)) return true;
+                            }
+                            return false;
+                        };
+                    }
+                    CompiledCondition[] compiled = conditions(parts);
+                    int n = compiled.length;
+                    if (head.equals("and")) {
+                        if (n == 0) return CompiledCondition.ALWAYS_TRUE;
+                        if (n == 1) return compiled[0];
+                        if (n == 2) {
+                            CompiledCondition a = compiled[0];
+                            CompiledCondition b = compiled[1];
+                            return (ctx, target) -> a.test(ctx, target) && b.test(ctx, target);
+                        }
+                        return (ctx, target) -> testAll(compiled, ctx, target);
+                    }
+                    // head.equals("not")
+                    if (n == 0) return CompiledCondition.ALWAYS_FALSE;
+                    if (n == 1) {
+                        CompiledCondition single = compiled[0];
+                        if (single == CompiledCondition.ALWAYS_FALSE) return CompiledCondition.ALWAYS_TRUE;
+                        if (single == CompiledCondition.ALWAYS_TRUE) return CompiledCondition.ALWAYS_FALSE;
+                        return (ctx, target) -> !single.test(ctx, target);
+                    }
+                    return (ctx, target) -> !testAll(compiled, ctx, target);
+                }
                 ConditionCompiler fn = registry.conditionCompiler(head);
                 if (fn != null) {
                     return fn.compile(s.substring(open + 1, s.length() - 1).trim(), this);
@@ -618,11 +731,63 @@ public final class BehaviorPlanCompiler {
             String rewritten = s.replace("target.hp-pct", "target_hp_pct")
                     .replace("target.hp_pct", "target_hp_pct")
                     .replace("hp-pct", "hp_pct");
-            BoundNumber expr = FormulaBinder.bind(rewritten, 0.0, false, constantVars, dynamicVarExprs, slots, prefSlots, preferenceBits, statePrefix, papiCollector);
+            BoundNumber<VarScope> expr = FormulaBinder.bind(rewritten, 0.0, false, constantVars, dynamicVarExprs, slots, prefSlots, preferenceBits, statePrefix, papiCollector);
             if (expr.isConstant()) {
                 return expr.constantValue() != 0.0 ? CompiledCondition.ALWAYS_TRUE : CompiledCondition.ALWAYS_FALSE;
             }
             return (ctx, _) -> expr.eval(ctx.vars()) != 0.0;
+        }
+
+        private static BoundText compileBoundText(
+                @Nullable String raw,
+                Map<String, Double> constantVars,
+                @Nullable PapiSlotBinder.TextRenderer renderer
+        ) {
+            if (raw == null || raw.isEmpty()) return BoundText.EMPTY;
+            String substituted = PapiSlotBinder.applyStaticVars(raw, constantVars);
+            boolean isLang = substituted.startsWith("lang:");
+            if (!isLang && !CompiledPlaceholderTemplate.hasPotentialToken(substituted)) {
+                return BoundText.literal(substituted, renderer != null ? renderer.renderStatic(substituted) : null);
+            }
+            if (isLang) {
+                String langKey = substituted.substring("lang:".length()).trim();
+                return BoundText.dynamic(
+                        substituted,
+                        ctx -> {
+                            String resolved = renderer != null ? renderer.resolveLang(ctx.actor(), langKey) : langKey;
+                            if (resolved == null) resolved = langKey;
+                            resolved = PapiSlotBinder.applyStaticVars(resolved, constantVars);
+                            return PapiSlotBinder.evaluateTemplateString(
+                                    CompiledPlaceholderTemplate.compileCached(resolved), ctx.actor(), ctx.primaryEntity());
+                        },
+                        ctx -> {
+                            if (renderer == null) return null;
+                            String resolved = renderer.resolveLang(ctx.actor(), langKey);
+                            if (resolved == null) resolved = langKey;
+                            resolved = PapiSlotBinder.applyStaticVars(resolved, constantVars);
+                            return renderer.renderForPlayer(ctx.actor(), ctx.primaryEntity(),
+                                    PapiSlotBinder.rewriteTargetTokens(resolved, ctx.actor(), ctx.primaryEntity()));
+                        }
+                );
+            }
+            boolean hasTargetPrefix = substituted.contains("%target:");
+            CompiledPlaceholderTemplate tpl = hasTargetPrefix ? null : CompiledPlaceholderTemplate.compileCached(substituted);
+            return BoundText.dynamic(
+                    substituted,
+                    ctx -> hasTargetPrefix
+                            ? PapiSlotBinder.evaluateTemplateString(
+                                    CompiledPlaceholderTemplate.compileCached(
+                                            PapiSlotBinder.rewriteTargetTokens(substituted, ctx.actor(), ctx.primaryEntity())),
+                                    ctx.actor(), ctx.primaryEntity())
+                            : PapiSlotBinder.evaluateTemplateString(tpl, ctx.actor(), ctx.primaryEntity()),
+                    ctx -> {
+                        if (renderer == null) return null;
+                        String prepared = hasTargetPrefix
+                                ? PapiSlotBinder.rewriteTargetTokens(substituted, ctx.actor(), ctx.primaryEntity())
+                                : substituted;
+                        return renderer.renderForPlayer(ctx.actor(), ctx.primaryEntity(), prepared);
+                    }
+            );
         }
 
         private @Nullable CompiledCondition tryCompileStringComparison(String s) {
@@ -724,9 +889,9 @@ public final class BehaviorPlanCompiler {
             CompiledTargeter base = tc != null ? tc.compile(spec, this) : DEFAULT_TARGETER;
             Object rawChain = spec.params().get("augment_chain_bounces");
             if (rawChain == null) return base;
-            BoundNumber bounces = number(rawChain, 0.0);
+            BoundNumber<VarScope> bounces = number(rawChain, 0.0);
             if (bounces.isConstant() && bounces.constantValue() <= 0.0) return base;
-            BoundNumber radius = number(spec.params().get("augment_chain_radius"), 5.0).clamped(1.0, 24.0);
+            BoundNumber<VarScope> radius = number(spec.params().get("augment_chain_radius"), 5.0).clamped(1.0, 24.0);
             return (ctx, originOverride) -> {
                 TargetSet tb = base.resolve(ctx, originOverride);
                 int extra = Math.max(0, (int) Math.round(bounces.eval(ctx.vars())));
@@ -820,6 +985,7 @@ public final class BehaviorPlanCompiler {
             return fallback;
         }
         @Override public boolean ignorePlacedBlocks() { return ignorePlacedBlocks; }
+        @Override public @Nullable String worldName() { return worldName; }
         @Override public Predicate<Material> blockMatcher(String spec) { return support.blockMatcher(spec); }
         @Override public Predicate<ItemStack> itemMatcher(String spec) { return support.itemMatcher(spec); }
         @Override public String resolveStatusAlias(String rawName) { return support.resolveStatusAlias(rawName); }

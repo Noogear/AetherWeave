@@ -14,6 +14,7 @@ public record BehaviorSpec(
         int priority,
         int maxChainDepth,
         @Nullable String sourceTag,
+        boolean allowSelfReentry,
         @Nullable WeaveSpecs.ModuleBinding module,
         TriggerSpec trigger,
         List<String> when,

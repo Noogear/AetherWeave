@@ -1,5 +1,6 @@
 package com.aether.weave.plugin.loom;
 
+import com.aether.common.cooldown.ChargeCooldownStore;
 import com.aether.config.paper.MessageBundle;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.model.SkillDefinition;
@@ -7,7 +8,6 @@ import com.aether.weave.api.profile.ProfileModels.LoadoutSpec;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.runtime.CompiledPlayerWeave;
 import com.aether.weave.engine.runtime.CompiledPlayerWeave.BoundBehavior;
-import com.aether.weave.engine.runtime.CostTransaction;
 import com.aether.weave.plugin.runtime.TriggerDispatcher;
 import com.aether.weave.plugin.runtime.WeavePlayerManager;
 import com.aether.weave.plugin.ui.HudCompositor;
@@ -279,7 +279,7 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
         }
 
         long now = System.currentTimeMillis();
-        CostTransaction.ChargeCooldownStore cds = session.state().cooldowns();
+        ChargeCooldownStore cds = session.state().cooldowns();
         List<SlotState> states = new ArrayList<>(MAX_SLOTS);
         for (int i = 0; i < MAX_SLOTS; i++) {
             WeaveKey sid = chosen[i];

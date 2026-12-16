@@ -1,7 +1,7 @@
 package com.aether.weave.api.model;
 
 import com.aether.weave.api.WeaveKey;
-import com.aether.weave.api.tag.WeaveTag;
+import com.aether.runtime.tag.HierarchicalTag;
 import net.kyori.adventure.bossbar.BossBar;
 import org.bukkit.attribute.AttributeModifier;
 import org.bukkit.event.EventPriority;
@@ -153,8 +153,8 @@ public final class DomainDefinitions {
     public record AugmentDefinition(
             WeaveKey id,
             DisplayMeta display,
-            Set<WeaveTag> compatibleTags,
-            Set<WeaveTag> incompatibleTags,
+            Set<HierarchicalTag> compatibleTags,
+            Set<HierarchicalTag> incompatibleTags,
             @Nullable String uniqueGroup,
             Map<String, Double> multipliers,
             Map<String, Object> targetRewrite,
@@ -174,8 +174,8 @@ public final class DomainDefinitions {
         public AugmentDefinition(
                 WeaveKey id,
                 DisplayMeta display,
-                Set<WeaveTag> compatibleTags,
-                Set<WeaveTag> incompatibleTags,
+                Set<HierarchicalTag> compatibleTags,
+                Set<HierarchicalTag> incompatibleTags,
                 @Nullable String uniqueGroup,
                 Map<String, Double> multipliers,
                 Map<String, Object> targetRewrite,
@@ -194,8 +194,8 @@ public final class DomainDefinitions {
         public AugmentDefinition(
                 WeaveKey id,
                 DisplayMeta display,
-                Set<WeaveTag> compatibleTags,
-                Set<WeaveTag> incompatibleTags,
+                Set<HierarchicalTag> compatibleTags,
+                Set<HierarchicalTag> incompatibleTags,
                 @Nullable String uniqueGroup,
                 Map<String, Double> multipliers,
                 Map<String, Object> targetRewrite,

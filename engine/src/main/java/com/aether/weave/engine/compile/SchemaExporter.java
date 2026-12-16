@@ -54,7 +54,7 @@ public final class SchemaExporter {
         props.put("abstract", Map.of("type", "boolean"));
         props.put("name", Map.of("type", "string", "description", "MiniMessage display name or lang:<key>"));
         props.put("lore", Map.of("description", "Scalar string, list of lines, or { brief, detail }"));
-        props.put("icon", Map.of("type", "string", "description", "Vanilla Material or CraftEngine custom item spec (craftengine:/ce:)"));
+        props.put("icon", Map.of("type", "string", "description", "Material or registered custom item ID"));
         props.put("max-level", Map.of("type", "integer", "minimum", 1));
         props.put("mode", propEnum("Progression mode (auto-inferred if omitted)", List.of("FIXED", "LEVELED", "TIERED", "MASTERY")));
         props.put("sockets", Map.of("oneOf", List.of(Map.of("type", "integer", "minimum", 0), Map.of("type", "string"))));
@@ -78,7 +78,7 @@ public final class SchemaExporter {
                 )
         ));
 
-        Map<String, Object> behaviorSchema = buildBehaviorSchema(registry, snapshot);
+        Map<String, Object> behaviorSchema = Map.of("$ref", "#/$defs/behavior");
         Set<String> triggers = new LinkedHashSet<>();
         triggers.add("passive");
         triggers.add("toggle");
@@ -93,8 +93,11 @@ public final class SchemaExporter {
         for (String t : triggers) {
             props.put("on-" + t.replace('_', '-'), behaviorSchema);
         }
-        root.put("properties", props);
-        root.put("patternProperties", Map.of("^on-.*$", behaviorSchema));
+        root.put("$defs", Map.of("behavior", buildBehaviorSchema(registry, snapshot), "skill",
+                Map.of("type", "object", "properties", props, "patternProperties", Map.of("^on-.*$", behaviorSchema))));
+        root.put("allOf", List.of(Map.of("$ref", "#/$defs/skill")));
+        root.put("properties", Map.of("skills", Map.of("type", "object",
+                "additionalProperties", Map.of("$ref", "#/$defs/skill"))));
         return root;
     }
 
@@ -104,22 +107,82 @@ public final class SchemaExporter {
         bProps.put("max-level", Map.of("type", "integer", "minimum", 1));
         bProps.put("priority", Map.of("type", "integer"));
         bProps.put("max-chain-depth", Map.of("type", "integer", "minimum", 0));
+        bProps.put("allow-self-reentry", Map.of("type", "boolean", "default", false));
         bProps.put("source-tag", Map.of("type", "string"));
         bProps.put("when", Map.of("description", "Condition expression list or named map"));
         bProps.put("cd", Map.of("description", "Duration (e.g. 4s) or { time, charges, group }"));
         bProps.put("cost", Map.of("type", "object", "description", "Resources: " + snapshot.resources().keySet()));
         bProps.put("modifiers", Map.of("type", "object"));
-        bProps.put("delivery", propEnum("Delivery carrier", new ArrayList<>(registry.ids(Category.DELIVERY))));
-        bProps.put("target", Map.of("description", "Shorthand or Map targeter. Known: " + registry.ids(Category.TARGETER)));
-        bProps.put("do", Map.of("description", "Effect list or named map. Known effects: " + registry.ids(Category.EFFECT)));
+        bProps.put("delivery", typedPrimitive(registry, Category.DELIVERY));
+        bProps.put("target", typedPrimitive(registry, Category.TARGETER));
+        var effects = new LinkedHashMap<String, Object>();
+        for (var effect : registry.all(Category.EFFECT)) {
+            var params = parameterSchema(effect);
+            Object schema = effect.shorthandParamKey() == null && !effect.params().isEmpty() ? params
+                    : Map.of("anyOf", List.of(params, Map.of("type", List.of("string", "number", "boolean", "array", "null"))));
+            effects.put(effect.id(), schema);
+            effects.put(effect.id().replace('_', '-'), schema);
+        }
+        var item = Map.of("properties", effects);
+        bProps.put("do", Map.of("anyOf", List.of(Map.of("type", "array", "items", item),
+                Map.of("type", "object", "properties", effects), Map.of("type", "string"))));
         bProps.put("vfx", Map.of("description", "Cue list (sound, particle, ref). Known cues: " + registry.ids(Category.CUE)));
         bProps.put("module", propEnum("Tier 3 MechanicModule ID", registry.allModules().stream().map(m -> m.id().asString()).toList()));
         bProps.put("config", Map.of("type", "object"));
-        bProps.put("on-start", Map.of("type", "object"));
-        bProps.put("on-tick", Map.of("type", "object"));
-        bProps.put("on-stop", Map.of("type", "object"));
-        bProps.put("on-cancel", Map.of("type", "object"));
-        return Map.of("type", "object", "properties", bProps);
+        for (String phase : List.of("on-start", "on-tick", "on-stop", "on-cancel", "on-release")) {
+            bProps.put(phase, Map.of("anyOf", List.of(Map.of("type", "object"),
+                    Map.of("type", "array", "items", item))));
+        }
+        var rules = new ArrayList<Object>();
+        for (var module : registry.all(Category.MODULE)) {
+            rules.add(Map.of("if", Map.of("required", List.of("module"), "properties",
+                    Map.of("module", Map.of("const", module.id()))), "then",
+                    Map.of("properties", Map.of("config", parameterSchema(module)))));
+        }
+        var schema = new LinkedHashMap<String, Object>();
+        schema.put("type", "object");
+        schema.put("properties", bProps);
+        if (!rules.isEmpty()) schema.put("allOf", rules);
+        return schema;
+    }
+
+    private static Map<String, Object> typedPrimitive(PrimitiveMetadata.StrandRegistry registry, Category category) {
+        var rules = new ArrayList<Object>();
+        for (var meta : registry.all(category)) {
+            rules.add(Map.of("if", Map.of("required", List.of("type"), "properties",
+                    Map.of("type", Map.of("const", meta.id()))), "then", parameterSchema(meta)));
+        }
+        var object = new LinkedHashMap<String, Object>();
+        object.put("type", "object");
+        object.put("properties", Map.of("type", propEnum(category.name(), new ArrayList<>(registry.ids(category)))));
+        if (!rules.isEmpty()) object.put("allOf", rules);
+        return Map.of("anyOf", List.of(Map.of("type", "string"), object));
+    }
+
+    private static Map<String, Object> parameterSchema(PrimitiveMetadata metadata) {
+        var props = new LinkedHashMap<String, Object>();
+        var required = new ArrayList<String>();
+        for (var param : metadata.params()) {
+            var field = new LinkedHashMap<String, Object>();
+            field.put("type", switch (param.type()) {
+                case BOOLEAN -> "boolean";
+                case INT -> "integer";
+                case DOUBLE -> "number";
+                case LIST -> "array";
+                case COUNT_MAP -> "object";
+                case FORMULA, DURATION -> List.of("number", "string", "array", "object");
+                case CONDITION_EXPR, REACTION_PLAN -> List.of("string", "object", "array");
+                case DYNAMIC_REF -> List.of("string", "boolean");
+                default -> "string";
+            });
+            if (param.required()) required.add(param.key());
+            if (param.min() != null) field.put("minimum", param.min());
+            if (param.max() != null) field.put("maximum", param.max());
+            if (param.defaultValue() != null) field.put("default", param.defaultValue());
+            if (!param.options().isEmpty()) field.put("enum", param.options());
+            props.put(param.key(), field);
+        }
+        return Map.of("type", "object", "properties", props, "required", required);
     }
 
     private static Map<String, Object> buildDisciplineSchema() {

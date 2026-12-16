@@ -18,6 +18,8 @@ dependencies {
     compileOnly(libs.aether.text)
     compileOnly(libs.aether.item)
     compileOnly(libs.aether.gui)
+    compileOnly(libs.sparrow.ui)
+    testRuntimeOnly(libs.sparrow.ui)
     compileOnly(libs.aether.dialog)
     compileOnly(libs.aether.packet)
     compileOnly(libs.aether.trigger)
