@@ -3,13 +3,14 @@ package com.aether.weave.plugin.loom;
 import com.aether.common.cooldown.ChargeCooldownStore;
 import com.aether.config.paper.MessageBundle;
 import com.aether.weave.api.WeaveKey;
-import com.aether.weave.api.model.SkillDefinition;
+import com.aether.weave.api.fold.FoldModule;
 import com.aether.weave.api.profile.ProfileModels.LoadoutSpec;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
-import com.aether.weave.engine.runtime.CompiledPlayerWeave;
-import com.aether.weave.engine.runtime.CompiledPlayerWeave.BoundBehavior;
-import com.aether.weave.plugin.runtime.TriggerDispatcher;
-import com.aether.weave.plugin.runtime.WeavePlayerManager;
+import com.aether.weave.engine.fold.FoldViewModels.CompiledPlayerBrain;
+import com.aether.weave.engine.fold.FoldViewModels.SkillCastBinding;
+import com.aether.weave.plugin.player.PlayerSession;
+import com.aether.weave.plugin.player.PlayerSessionStore;
+import com.aether.weave.plugin.trigger.TriggerDispatcher;
 import com.aether.weave.plugin.ui.HudCompositor;
 import com.aether.weave.plugin.ui.WeaveTextHelper;
 import net.kyori.adventure.bossbar.BossBar;
@@ -32,6 +33,7 @@ import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -55,13 +57,14 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
         BOSSBAR,
         EXTERNAL;
 
+        private static final Map<String, StanceDisplayMode> BY_NAME = Map.of(
+                "BOSSBAR", BOSSBAR, "BOSS_BAR", BOSSBAR, "BAR", BOSSBAR,
+                "EXTERNAL", EXTERNAL, "PAPI", EXTERNAL, "CUSTOMNAMEPLATES", EXTERNAL, "NONE", EXTERNAL
+        );
+
         public static StanceDisplayMode parse(@Nullable String raw) {
             if (raw == null || raw.isBlank()) return ACTIONBAR;
-            return switch (raw.trim().toUpperCase(Locale.ROOT)) {
-                case "BOSSBAR", "BOSS_BAR", "BAR" -> BOSSBAR;
-                case "EXTERNAL", "PAPI", "CUSTOMNAMEPLATES", "NONE" -> EXTERNAL;
-                default -> ACTIONBAR;
-            };
+            return BY_NAME.getOrDefault(raw.trim().toUpperCase(Locale.ROOT), ACTIONBAR);
         }
     }
 
@@ -120,7 +123,7 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
         long lastRenderAtMs = Long.MIN_VALUE;
     }
 
-    private final WeavePlayerManager players;
+    private final PlayerSessionStore players;
     private final TriggerDispatcher dispatcher;
     private final HudCompositor hud;
     private final Supplier<WeaveRegistrySnapshot> snapshotSupplier;
@@ -129,7 +132,7 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
     private volatile StanceDisplayMode displayMode = StanceDisplayMode.ACTIONBAR;
 
     public CastingStanceManager(
-            WeavePlayerManager players,
+            PlayerSessionStore players,
             TriggerDispatcher dispatcher,
             HudCompositor hud,
             Supplier<WeaveRegistrySnapshot> snapshotSupplier,
@@ -164,7 +167,7 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
     }
 
     public boolean enterStance(Player player) {
-        WeavePlayerManager.Session session = players.session(player.getUniqueId());
+        PlayerSession session = players.session(player.getUniqueId());
         WeaveRegistrySnapshot snap = snapshotSupplier.get();
         if (session == null || snap == null || session.compiled() == null) return false;
         List<SlotState> slots = resolveSlotStates(session, snap);
@@ -201,7 +204,7 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
     }
 
     /** Refreshes active stance bar (invoked on player pulse tick so cooldown timers tick live). */
-    public void tickPlayer(Player player, WeavePlayerManager.Session session, WeaveRegistrySnapshot snap) {
+    public void tickPlayer(Player player, PlayerSession session, WeaveRegistrySnapshot snap) {
         StanceState st = states.get(player.getUniqueId());
         if (st == null || !st.active) return;
         if (displayMode == StanceDisplayMode.EXTERNAL) return;
@@ -211,20 +214,20 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
     /** Casts a 1-based stance slot (1..6) directly for {@code player}. */
     public boolean castSlot(Player player, int slot) {
         if (slot < 1 || slot > MAX_SLOTS) return false;
-        WeavePlayerManager.Session session = players.session(player.getUniqueId());
+        PlayerSession session = players.session(player.getUniqueId());
         WeaveRegistrySnapshot snap = snapshotSupplier.get();
         if (session == null || snap == null || session.compiled() == null) return false;
         List<SlotState> slots = resolveSlotStates(session, snap);
         SlotState sv = slots.get(slot - 1);
         if (sv.skillId() == null) return false;
-        BoundBehavior bound = session.compiled().primaryActiveBehavior(sv.skillId());
+        SkillCastBinding bound = session.compiled().directSkillCast(sv.skillId());
         if (bound == null) return false;
         dispatcher.dispatchBoundSlot(player, session, bound);
         return true;
     }
 
     /** Resolves slots 1..6: explicit Loadout bindings first, then auto-populated active Loom Forms. */
-    public List<SlotView> resolveSlots(WeavePlayerManager.Session session, WeaveRegistrySnapshot snap) {
+    public List<SlotView> resolveSlots(PlayerSession session, WeaveRegistrySnapshot snap) {
         List<SlotState> states = resolveSlotStates(session, snap);
         List<SlotView> views = new ArrayList<>(MAX_SLOTS);
         for (SlotState sv : states) {
@@ -235,8 +238,8 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
         return views;
     }
 
-    private List<SlotState> resolveSlotStates(WeavePlayerManager.Session session, WeaveRegistrySnapshot snap) {
-        CompiledPlayerWeave compiled = session.compiled();
+    private List<SlotState> resolveSlotStates(PlayerSession session, WeaveRegistrySnapshot snap) {
+        CompiledPlayerBrain compiled = session.compiled();
         if (compiled == null) {
             List<SlotState> empty = new ArrayList<>(MAX_SLOTS);
             for (int i = 1; i <= MAX_SLOTS; i++) empty.add(SlotState.empty(i));
@@ -250,7 +253,7 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
         if (active != null && !active.slotBindings().isEmpty()) {
             for (int i = 1; i <= MAX_SLOTS; i++) {
                 WeaveKey boundId = active.slotBindings().get(String.valueOf(i));
-                if (boundId != null && compiled.primaryActiveBehavior(boundId) != null && used.add(boundId)) {
+                if (boundId != null && compiled.directSkillCast(boundId) != null && used.add(boundId)) {
                     chosen[i - 1] = boundId;
                 }
             }
@@ -260,22 +263,18 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
         if (compiled.compiledBoard() != null) {
             for (var rf : compiled.compiledBoard().formsByPos().values()) {
                 WeaveKey sid = rf.skill().id();
-                if (!used.contains(sid) && compiled.primaryActiveBehavior(sid) != null) {
+                if (!used.contains(sid) && compiled.directSkillCast(sid) != null) {
                     candidates.add(sid);
                 }
             }
         } else {
-            for (WeaveKey sid : compiled.activeLevels().keySet()) {
-                if (!used.contains(sid) && compiled.primaryActiveBehavior(sid) != null) {
-                    candidates.add(sid);
-                }
+            for (WeaveKey sid : compiled.directSkillCasts().keySet()) {
+                if (!used.contains(sid)) candidates.add(sid);
             }
         }
         int cIdx = 0;
         for (int i = 0; i < MAX_SLOTS && cIdx < candidates.size(); i++) {
-            if (chosen[i] == null) {
-                chosen[i] = candidates.get(cIdx++);
-            }
+            if (chosen[i] == null) chosen[i] = candidates.get(cIdx++);
         }
 
         long now = System.currentTimeMillis();
@@ -287,20 +286,18 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
                 states.add(SlotState.empty(i + 1));
                 continue;
             }
-            SkillDefinition sd = snap.skill(sid);
-            BoundBehavior bb = compiled.primaryActiveBehavior(sid);
+            FoldModule sd = snap.skill(sid);
+            SkillCastBinding bb = compiled.directSkillCast(sid);
             if (sd == null || bb == null) {
                 states.add(SlotState.empty(i + 1));
                 continue;
             }
-            long cdMs = bb.cooldownTicks().isConstant() ? Math.round(bb.cooldownTicks().constantValue() * 50.0) : 0L;
-            String cdKey = bb.spec().cooldown().group() != null ? "grp:" + bb.spec().cooldown().group()
-                    : sid + "#" + bb.spec().id();
-            long remMs = cdMs > 0L ? cds.remainingMs(cdKey, bb.charges(), cdMs, now) : 0L;
+            long cdMs = bb.primaryCooldownMs();
+            long remMs = cdMs > 0L ? cds.remainingMs(bb.primaryGateKey(), bb.primaryMaxCharges(), cdMs, now) : 0L;
             boolean ready = remMs <= 0L;
             double remSec = remMs / 1000.0;
             int pct = (cdMs > 0L && remMs > 0L) ? (int) Math.min(100, Math.round((remMs * 100.0) / cdMs)) : 0;
-            states.add(new SlotState(i + 1, sid, sd.display().name(), ready, remSec, pct));
+            states.add(new SlotState(i + 1, sid, sd.baseDisplay().name(), ready, remSec, pct));
         }
         return states;
     }
@@ -389,7 +386,7 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
     public void onSwapHand(PlayerSwapHandItemsEvent event) {
         Player player = event.getPlayer();
         if (!player.isSneaking()) return;
-        WeavePlayerManager.Session session = players.session(player.getUniqueId());
+        PlayerSession session = players.session(player.getUniqueId());
         if (session == null || !session.state().stancePrefs().toggleOnShiftSwap()) return;
         if (isInStance(player.getUniqueId())) {
             event.setCancelled(true);
@@ -415,7 +412,7 @@ public final class CastingStanceManager implements Listener, AutoCloseable {
         if (targetSlot < 0 || targetSlot >= MAX_SLOTS) return;
         event.setCancelled(true);
         boolean castOk = castSlot(player, targetSlot + 1);
-        WeavePlayerManager.Session session = players.session(player.getUniqueId());
+        PlayerSession session = players.session(player.getUniqueId());
         if (castOk && session != null && session.state().stancePrefs().autoExitAfterCast()) {
             exitStance(player, false);
             return;

@@ -6,7 +6,7 @@ import com.aether.runtime.stat.AttributeSyncService;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.engine.runtime.LearningTransactionEngine;
 import com.aether.weave.engine.runtime.ProfileState;
-import com.aether.weave.plugin.runtime.primitives.CombatEffects;
+import com.aether.weave.plugin.combat.ShieldTokenTracker;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.LoggerFactory;
@@ -97,9 +97,12 @@ class WeaveLoadoutTombstoneCleanupTest {
 
     @Test
     void noStaticMutableRuntimeCachesRemain() {
-        for (var field : CombatEffects.class.getDeclaredFields()) {
-            assertFalse("ACTIVE_SHIELDS".equals(field.getName()) && Modifier.isStatic(field.getModifiers()),
-                    "ACTIVE_SHIELDS must be instance-scoped, never static");
+        for (var field : ShieldTokenTracker.class.getDeclaredFields()) {
+            assertFalse(Modifier.isStatic(field.getModifiers()) && !Modifier.isFinal(field.getModifiers()),
+                    "ShieldTokenTracker must not hold mutable static state: " + field.getName());
+        }
+        try (ShieldTokenTracker tracker = new ShieldTokenTracker()) {
+            assertDoesNotThrow(tracker::clear);
         }
         for (var field : AttributeSyncService.class.getDeclaredFields()) {
             assertFalse("ATTR_CACHE".equals(field.getName()) && Modifier.isStatic(field.getModifiers()),

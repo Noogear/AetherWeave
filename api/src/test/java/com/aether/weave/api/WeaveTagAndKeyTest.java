@@ -1,11 +1,11 @@
 package com.aether.weave.api;
 
 import com.aether.runtime.tag.HierarchicalTag;
-import com.aether.weave.api.model.VarSpec;
+import com.aether.weave.api.fold.*;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
-import java.util.TreeMap;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -34,22 +34,35 @@ class WeaveTagAndKeyTest {
     }
 
     @Test
-    void varSpecTableLookupAndUnitFormatting() {
-        TreeMap<Integer, String> table = new TreeMap<>();
-        table.put(1, "16");
-        table.put(2, "48");
-        table.put(5, "128");
-        VarSpec vs = new VarSpec("range", null, table, "格", false, false, null);
-        assertEquals("16", vs.expressionForLevel(1));
-        assertEquals("48", vs.expressionForLevel(3));
-        assertEquals("128", vs.expressionForLevel(7));
-        assertEquals("48格", vs.format(48.0));
+    void foldModelsVolatilityAndCanonicalKeys() {
+        var t1 = new PredicateNode.ProfileCompare("level", PredicateNode.CompareOp.GTE, 3);
+        var t2 = new PredicateNode.BitmaskFact("holding", "#axes");
+        var t3 = new PredicateNode.MetricCompare("hp_pct", PredicateNode.CompareOp.LTE, "0.35");
+        var papi = new PredicateNode.PapiCheck("%vault_eco_balance%", PredicateNode.CompareOp.GTE, "1000");
 
-        VarSpec pct = new VarSpec("chance", "0.25", null, null, true, false, null);
-        assertEquals("25%", pct.format(0.25));
+        assertEquals(Volatility.T1_PROFILE, t1.volatility());
+        assertEquals(Volatility.T2_BITMASK, t2.volatility());
+        assertEquals(Volatility.T3_DYNAMIC, t3.volatility());
+        assertTrue(t2.staticCost() < t3.staticCost());
+        assertTrue(t3.staticCost() < papi.staticCost());
+        assertEquals(Volatility.T3_DYNAMIC, new PredicateNode.And(List.of(t1, t2, t3)).volatility());
 
-        VarSpec time = new VarSpec("cd", "60", null, null, false, true, null);
-        assertEquals("3s", time.format(60.0));
+        var sphereA = new TargetExpr.Sphere(TargetExpr.Origin.Victim.INSTANCE, "5", null, true, "16", null);
+        var sphereB = new TargetExpr.Sphere(TargetExpr.Origin.Victim.INSTANCE, "5", null, true, "16", null);
+        assertEquals(sphereA.queryKey(), sphereB.queryKey());
+
+        var dmg = new MutationNode.DealDamage(sphereA, "fire", null, 0.0, "10 + level * 2");
+        assertEquals(AlgebraicLaw.FUSABLE_DAMAGE, dmg.algebraicLaw());
+
+        var rule = new FoldRule("r1", new FoldTrigger.Event("attack"), 0, List.of(t1, t2), GateSpec.NONE, null, List.of(dmg));
+        var mod = new FoldModule(
+                WeaveKey.of("kinetic", "cleave"),
+                new AttachmentSpec.Global(Set.of()),
+                null,
+                Set.of(HierarchicalTag.of("skill.active")),
+                5, 0, Set.of(), List.of(), List.of(), List.of(rule), null);
+        assertEquals("cleave", mod.baseDisplay().name());
+        assertEquals(1, mod.rules().size());
     }
 
     @Test

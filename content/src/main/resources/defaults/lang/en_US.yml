@@ -203,7 +203,7 @@ tx:
   has-dependents: "<#f87171>Cannot reset:</#f87171> {dependent} <#f87171>depends on this skill.</#f87171>"
   busy: "<#fbbf24>Processing, please wait…</#fbbf24>"
   in-combat: "<#f87171>Cannot respec or swap loadouts while in combat.</#f87171>"
-  loom-saved: "<#4ade80>✔ Aether Loom matrix recompiled and applied</#4ade80>"
+  loom-saved: "<#4ade80>✔ Aether Loom loadout saved and applied</#4ade80>"
 
 stance:
   empty: "<#94a3b8>No castable active Forms are woven on your Loom yet. Open /weave loom to place one.</#94a3b8>"

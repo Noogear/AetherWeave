@@ -1,25 +1,29 @@
-# 秘典织脉 — 7 项铁砧/附魔/诅咒净化/便携工坊/经验修补/魔药与暗影分身技能
+# 秘典织脉技能配置
 skills:
   anvil_mastery:
     name: "<gray>铁砧破限省费</gray>"
     icon: ANVIL
-    lore: "铁砧经验消耗降低、消耗上限突破至 <aqua>{cap}</aqua> 级、材料修复增效 <green>+{rep}</green>，附魔有概率返还青金石"
+    lore: "铁砧经验消耗降低、消耗上限突破、材料修复增效，附魔有概率返还青金石"
     max-level: 5
     capacity-cost: 1
     tags: [skill.reactive, skill.utility, skill.arcanum]
-    vars:
-      ratio: "1 - level * 0.08"
-      cap: "44 + level * 6"
-      rep: "8% * level"
-      lapis: "14% * level"
-    on-anvil#cost:
-      modifiers:
-        anvil-cost: "* ratio"
-        anvil-max-cost: cap
-        anvil-material-repair: rep
-    on-enchant#lapis:
-      modifiers:
-        lapis-refund: lapis
+    rules:
+      - id: view_stats
+        on: always
+        do:
+          - var.set: { name: cap, expr: "44 + level * 6" }
+          - var.set: { name: rep_pct, expr: "8 * level" }
+          - view.append_lore: "<gray>铁砧上限: <aqua>{cap}</aqua> 级 · 修复增效 <green>+{rep_pct}%</green></gray>"
+      - id: anvil_cost
+        on: anvil
+        modifiers:
+          anvil_cost: "* (1 - level * 0.08)"
+          anvil_max_cost: "44 + level * 6"
+          anvil_material_repair: "0.08 * level"
+      - id: enchant_lapis
+        on: enchant
+        modifiers:
+          lapis_refund: "0.14 * level"
 
   enchant_reroll:
     name: "<aqua>附魔词条重随</aqua>"
@@ -31,10 +35,12 @@ skills:
     tags: [skill.active, skill.utility, skill.arcanum]
     milestones:
       reroll_25: { type: COUNTER, counter: rerolls, target: 25, frame: GOAL, reward-xp: 200, title: "命运洗牌", description: "累计重随附魔种子 25 次" }
-    on-slot-cast:
-      cd: "max(2s, 9s - level * 2.5s)"
-      cost: { mana: 14 }
-      module: weave:enchant_reroll
+    rules:
+      - id: reroll
+        on: slot_cast
+        cd: "max(2s, 9s - level * 2.5s)"
+        cost: { mana: 14 }
+        module: weave:enchant_reroll
 
   curse_cleanse:
     name: "<light_purple>秘典去诅咒</light_purple>"
@@ -44,15 +50,18 @@ skills:
     max-level: 2
     capacity-cost: 1
     tags: [skill.active, skill.utility, skill.arcanum]
-    on-slot-cast:
-      cd: "max(5s, 12s - level * 3s)"
-      cost: { mana: 24 }
-      target: self
-      do:
-        - cleanse-debuffs: true
-        - if:
-            when: [holding-cursed]
-            do: [{ cleanse-curses: true }]
+    rules:
+      - id: cleanse_self
+        on: slot_cast
+        cd: "max(5s, 12s - level * 3s)"
+        cost: { mana: 24 }
+        do:
+          - cleanse-debuffs: true
+      - id: cleanse_held_curse
+        on: slot_cast
+        when: ["holding_cursed"]
+        do:
+          - cleanse-curses: true
 
   portable_forge:
     name: "<gold>便携三联工坊</gold>"
@@ -62,71 +71,96 @@ skills:
     max-level: 3
     capacity-cost: 1
     tags: [skill.active, skill.utility, skill.arcanum]
-    on-slot-cast#anvil:
-      cd: "max(3s, 10s - level * 2.5s)"
-      do: [{ open-station: ANVIL }]
-    on-shift-right-click#stonecutter:
-      when: ["holding:STONECUTTER"]
-      cd: 2s
-      do: [{ open-station: STONECUTTER }]
-    on-shift-right-click#grindstone:
-      when: ["holding:GRINDSTONE"]
-      cd: 2s
-      do: [{ open-station: GRINDSTONE }]
+    rules:
+      - id: anvil
+        on: slot_cast
+        cd: "max(3s, 10s - level * 2.5s)"
+        do:
+          - open-station: { value: ANVIL }
+      - id: stonecutter
+        on: shift_right_click
+        when: ["holding:STONECUTTER"]
+        cd: 2s
+        do:
+          - open-station: { value: STONECUTTER }
+      - id: grindstone
+        on: shift_right_click
+        when: ["holding:GRINDSTONE"]
+        cd: 2s
+        do:
+          - open-station: { value: GRINDSTONE }
 
   omni_mending:
     name: "<green>全包经验修补</green>"
     icon: EXPERIENCE_BOTTLE
-    lore: "获得经验时自动修复背包与身上的受损装备耐久，且死亡时有 <green>{keep}</green> 概率保留全部原版经验"
+    lore: "获得经验时自动修复背包与身上的受损装备耐久，且死亡时有概率保留全部原版经验"
     parents: [anvil_mastery]
     max-level: 4
     capacity-cost: 1
     tags: [skill.reactive, skill.utility, skill.arcanum]
-    vars:
-      rep: "level * 2"
-      keep: "25% * level"
-    on-exp-change:
-      cd: 2s
-      do: [{ repair-inventory: rep }]
-    on-death:
-      when: ["chance(keep)"]
-      do: [{ preserve-exp: true }]
+    rules:
+      - id: view_stats
+        on: always
+        do:
+          - var.set: { name: keep_pct, expr: "25 * level" }
+          - view.append_lore: "<gray>死亡保经验概率: <green>{keep_pct}%</green></gray>"
+      - id: repair
+        on: exp_change
+        cd: 2s
+        do:
+          - repair-inventory: { value: "level * 2" }
+      - id: keep_exp
+        on: death
+        when: ["chance(0.25 * level)"]
+        do:
+          - preserve-exp: true
 
   elixir_catalyst:
     name: "<#34d399>魔药催化延展</#34d399>"
     icon: BREWING_STAND
-    lore: "饮用药水延长增益时长 <gold>{mult}x</gold> 并附带吸收护盾；喷溅药水每命中 1 名队友额外延长 <aqua>{ext}</aqua>"
+    lore: "饮用药水延长增益时长并附带吸收护盾；喷溅药水每命中 1 名队友额外延长时长"
     parents: [omni_mending]
     max-level: 5
     capacity-cost: 1
     tags: [skill.reactive, skill.utility, skill.arcanum]
-    vars:
-      mult: "1 + level * 0.14"
-      ext: "10% * level"
-    on-drink-potion:
-      target: self
-      do:
-        - extend-potions: mult
-        - shield: "2 + level * 0.8"
-    on-potion-splash:
-      do:
-        - extend-splash-by-allies: { per-ally: ext, max-bonus: 60% }
+    rules:
+      - id: view_stats
+        on: always
+        do:
+          - var.set: { name: mult, expr: "1 + level * 0.14" }
+          - var.set: { name: ext_pct, expr: "10 * level" }
+          - view.append_lore: "<gray>魔药时长倍率: <gold>{mult}x</gold> · 队友延展 <aqua>+{ext_pct}%</aqua></gray>"
+      - id: drink_boost
+        on: drink_potion
+        do:
+          - extend-potions: { target: self, value: "1 + level * 0.14" }
+          - shield: { target: self, amount: "2 + level * 0.8", duration: 10s }
+      - id: splash_boost
+        on: potion_splash
+        do:
+          - extend-splash-by-allies: { per-ally: "0.1 * level", max-bonus: 0.6 }
 
   shadow_decoy:
     name: "<gradient:#a855f7:#38bdf8>暗影分身与隐息</gradient>"
     icon: SCULK_SHRIEKER
     glow: true
-    lore: "召唤嘲讽暗影分身吸引敌意并使自身隐身；Lv.2+ 再次施法可瞬间与分身互换位置"
+    lore: "召唤嘲讽暗影分身吸引敌意并使自身隐身；高阶再次施法可瞬间与分身互换位置"
     parents: [curse_cleanse, elixir_catalyst]
     max-level: 4
     capacity-cost: 2
     sockets: 1
     advancement: { frame: CHALLENGE }
     tags: [skill.active, skill.defense, skill.arcanum]
-    vars:
-      dur: "80 + level * 30"
-    on-slot-cast:
-      cd: "max(7s, 14s - level * 1.5s)"
-      cost: { mana: 22 }
-      module: weave:shadow_decoy
-      config: { duration: dur, taunt-radius: "6 + level * 1.5", allow-swap: "level >= 2" }
+    rules:
+      - id: view_lv2
+        on: always
+        when: ["level >= 2"]
+        locked-preview: "<dark_gray>🔒 Lv.2 解锁: 再次施法瞬间与暗影分身换位突袭</dark_gray>"
+        do:
+          - view.append_lore: "<#c084fc>✦ [Lv.2] 影袭换位: 二段施法可与分身瞬间互换位置</#c084fc>"
+      - id: summon_decoy
+        on: slot_cast
+        cd: "max(7s, 14s - level * 1.5s)"
+        cost: { mana: 22 }
+        module: weave:shadow_decoy
+        config: { duration: "80 + level * 30", taunt-radius: "6 + level * 1.5", allow-swap: "level >= 2" }

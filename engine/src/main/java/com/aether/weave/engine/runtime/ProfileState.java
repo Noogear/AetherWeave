@@ -99,11 +99,6 @@ public final class ProfileState {
         LoadoutSpec ls = loadouts.get(activeLoadout);
         return ls != null ? ls.loomBoard() : LoomBoardSpec.EMPTY;
     }
-    public void setActiveLoomBoard(LoomBoardSpec board) {
-        LoadoutSpec cur = loadouts.computeIfAbsent(activeLoadout, id -> new LoadoutSpec(id, id, Set.of(), Map.of(), LoomBoardSpec.EMPTY));
-        loadouts.put(activeLoadout, new LoadoutSpec(cur.loadoutId(), cur.name(), cur.equippedSkills(), cur.slotBindings(),
-                board != null ? board : LoomBoardSpec.EMPTY));
-    }
     public Map<WeaveKey, TempSkillGrant> tempSkills() { return tempSkills; }
     public Map<String, Double> resources() { return resources; }
 

@@ -1,5 +1,7 @@
 package com.aether.weave.engine.registry;
 
+import com.aether.registry.RegistrationHandle;
+import com.aether.registry.TypeRegistry;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.model.WeaveSpecs.EffectNode;
 import com.aether.weave.api.spi.PrimitiveMetadata;
@@ -14,6 +16,7 @@ import com.aether.weave.api.spi.StrandRuntime.TargeterCompiler;
 import com.aether.weave.api.spi.StrandRuntime.TriggerAdapter;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumMap;
@@ -21,38 +24,46 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Thread-safe, hot-reloadable unified registry storing self-describing metadata alongside
- * executable compilers, lazy {@link TriggerAdapter}s, and Tier 3 {@link MechanicModule} kernels.
+ * Thread-safe, hot-reloadable {@link TypeRegistry}-backed unified registry storing self-describing
+ * {@link PrimitiveMetadata} alongside executable compilers, lazy {@link TriggerAdapter}s, and
+ * Tier 3 {@link MechanicModule} kernels.
  */
 public final class DefaultStrandRegistry implements StrandRegistry {
 
-    private final Map<Category, ConcurrentHashMap<String, PrimitiveMetadata>> byCategory;
-    private final ConcurrentHashMap<String, ConditionCompiler> conditions = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, EffectCompiler> effects = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, TargeterCompiler> targeters = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, DeliveryCompiler> deliveries = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, ModifierHandler> modifiers = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, TriggerAdapter> triggerAdapters = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<WeaveKey, MechanicModule> modules = new ConcurrentHashMap<>();
+    private static final String DEFAULT_OWNER = "aetherweave";
+
+    private final Map<Category, TypeRegistry<PrimitiveMetadata>> byCategory;
+    private final TypeRegistry<ConditionCompiler> conditions = new TypeRegistry<>();
+    private final TypeRegistry<EffectCompiler> effects = new TypeRegistry<>();
+    private final TypeRegistry<TargeterCompiler> targeters = new TypeRegistry<>();
+    private final TypeRegistry<DeliveryCompiler> deliveries = new TypeRegistry<>();
+    private final TypeRegistry<ModifierHandler> modifiers = new TypeRegistry<>();
+    private final TypeRegistry<TriggerAdapter> triggerAdapters = new TypeRegistry<>();
+    private final TypeRegistry<MechanicModule> modules = new TypeRegistry<>();
 
     public DefaultStrandRegistry() {
-        EnumMap<Category, ConcurrentHashMap<String, PrimitiveMetadata>> map = new EnumMap<>(Category.class);
+        EnumMap<Category, TypeRegistry<PrimitiveMetadata>> map = new EnumMap<>(Category.class);
         for (Category cat : Category.values()) {
-            map.put(cat, new ConcurrentHashMap<>());
+            map.put(cat, new TypeRegistry<>());
         }
         this.byCategory = Collections.unmodifiableMap(map);
     }
 
+    public TypeRegistry<PrimitiveMetadata> metadataRegistry(Category category) {
+        return byCategory.get(Objects.requireNonNull(category, "category"));
+    }
+
     @Override
     public AutoCloseable register(PrimitiveMetadata metadata) {
+        return register(metadata, DEFAULT_OWNER, TypeRegistry.DEFAULT_PRIORITY);
+    }
+
+    public RegistrationHandle register(PrimitiveMetadata metadata, String owner, int priority) {
         Objects.requireNonNull(metadata, "metadata");
-        String id = normalize(metadata.id());
-        ConcurrentHashMap<String, PrimitiveMetadata> bucket = byCategory.get(metadata.category());
-        PrimitiveMetadata prev = bucket.put(id, metadata);
-        return () -> restoreOrRemove(bucket, id, metadata, prev);
+        return byCategory.get(metadata.category())
+                .register(normalize(metadata.id()), metadata, owner, priority, List.of());
     }
 
     @Override
@@ -94,31 +105,29 @@ public final class DefaultStrandRegistry implements StrandRegistry {
     public AutoCloseable registerTriggerAdapter(TriggerAdapter adapter) {
         Objects.requireNonNull(adapter, "adapter");
         String id = normalize(adapter.id());
-        TriggerAdapter prev = triggerAdapters.put(id, adapter);
-        List<AutoCloseable> handles = adapter.handledTriggers().stream()
-                .map(t -> register(PrimitiveMetadata.simple(Category.TRIGGER, t, "Trigger: " + t, false)))
-                .toList();
-        return () -> {
-            restoreOrRemove(triggerAdapters, id, adapter, prev);
-            for (AutoCloseable h : handles) closeQuietly(h);
-        };
+        List<RegistrationHandle> handles = new ArrayList<>(1 + adapter.handledTriggers().size());
+        handles.add(triggerAdapters.register(id, adapter, DEFAULT_OWNER, TypeRegistry.DEFAULT_PRIORITY, List.of()));
+        for (String trigger : adapter.handledTriggers()) {
+            handles.add(register(PrimitiveMetadata.simple(Category.TRIGGER, trigger, "Trigger: " + trigger, false),
+                    DEFAULT_OWNER, TypeRegistry.DEFAULT_PRIORITY));
+        }
+        return RegistrationHandle.composite(handles.toArray(RegistrationHandle[]::new));
     }
 
     @Override
     public AutoCloseable registerModule(MechanicModule module) {
         Objects.requireNonNull(module, "module");
-        MechanicModule prev = modules.put(module.id(), module);
-        AutoCloseable metaHandle = register(module.metadata());
-        return () -> {
-            restoreOrRemove(modules, module.id(), module, prev);
-            closeQuietly(metaHandle);
-        };
+        String owner = module.id().namespace();
+        RegistrationHandle modHandle = modules.register(
+                module.id().asString(), module, owner, TypeRegistry.DEFAULT_PRIORITY, List.of());
+        RegistrationHandle metaHandle = register(module.metadata(), owner, TypeRegistry.DEFAULT_PRIORITY);
+        return RegistrationHandle.composite(modHandle, metaHandle);
     }
 
-    private <T> AutoCloseable registerExecutable(
+    private <T> RegistrationHandle registerExecutable(
             PrimitiveMetadata metadata,
             Category expectedCategory,
-            ConcurrentHashMap<String, T> map,
+            TypeRegistry<T> target,
             T impl
     ) {
         Objects.requireNonNull(metadata, "metadata");
@@ -127,33 +136,31 @@ public final class DefaultStrandRegistry implements StrandRegistry {
             throw new IllegalArgumentException("Expected category " + expectedCategory + " for '" + metadata.id() + "', got " + metadata.category());
         }
         String id = normalize(metadata.id());
-        T prev = map.put(id, impl);
-        AutoCloseable metaHandle = register(metadata);
-        return () -> {
-            restoreOrRemove(map, id, impl, prev);
-            closeQuietly(metaHandle);
-        };
+        RegistrationHandle execHandle = target.register(id, impl, DEFAULT_OWNER, TypeRegistry.DEFAULT_PRIORITY, List.of());
+        RegistrationHandle metaHandle = register(metadata, DEFAULT_OWNER, TypeRegistry.DEFAULT_PRIORITY);
+        return RegistrationHandle.composite(execHandle, metaHandle);
     }
 
-    private static <K, V> void restoreOrRemove(ConcurrentHashMap<K, V> map, K key, V current, @Nullable V previous) {
-        if (previous != null) {
-            map.replace(key, current, previous);
-        } else {
-            map.remove(key, current);
+    @Override
+    public int unregisterOwner(String owner) {
+        int removed = 0;
+        for (TypeRegistry<PrimitiveMetadata> bucket : byCategory.values()) {
+            removed += bucket.unregisterOwner(owner);
         }
-    }
-
-    private static void closeQuietly(AutoCloseable handle) {
-        try {
-            handle.close();
-        } catch (Exception ignored) {
-        }
+        removed += conditions.unregisterOwner(owner);
+        removed += effects.unregisterOwner(owner);
+        removed += targeters.unregisterOwner(owner);
+        removed += deliveries.unregisterOwner(owner);
+        removed += modifiers.unregisterOwner(owner);
+        removed += triggerAdapters.unregisterOwner(owner);
+        removed += modules.unregisterOwner(owner);
+        return removed;
     }
 
     @Override
     public @Nullable PrimitiveMetadata find(Category category, String id) {
         if (category == null || id == null || id.isBlank()) return null;
-        return byCategory.get(category).get(normalize(id));
+        return byCategory.get(category).find(normalize(id)).orElse(null);
     }
 
     @Override
@@ -163,32 +170,32 @@ public final class DefaultStrandRegistry implements StrandRegistry {
 
     @Override
     public Collection<String> ids(Category category) {
-        return List.copyOf(byCategory.get(category).keySet());
+        return List.copyOf(byCategory.get(category).primaryKeys());
     }
 
     @Override
     public @Nullable ConditionCompiler conditionCompiler(String id) {
-        return id == null || id.isBlank() ? null : conditions.get(normalize(id));
+        return id == null || id.isBlank() ? null : conditions.find(normalize(id)).orElse(null);
     }
 
     @Override
     public @Nullable EffectCompiler effectCompiler(String id) {
-        return id == null || id.isBlank() ? null : effects.get(normalize(id));
+        return id == null || id.isBlank() ? null : effects.find(normalize(id)).orElse(null);
     }
 
     @Override
     public @Nullable TargeterCompiler targeterCompiler(String id) {
-        return id == null || id.isBlank() ? null : targeters.get(normalize(id));
+        return id == null || id.isBlank() ? null : targeters.find(normalize(id)).orElse(null);
     }
 
     @Override
     public @Nullable DeliveryCompiler deliveryCompiler(String id) {
-        return id == null || id.isBlank() ? null : deliveries.get(normalize(id));
+        return id == null || id.isBlank() ? null : deliveries.find(normalize(id)).orElse(null);
     }
 
     @Override
     public @Nullable ModifierHandler modifierHandler(String id) {
-        return id == null || id.isBlank() ? null : modifiers.get(normalize(id));
+        return id == null || id.isBlank() ? null : modifiers.find(normalize(id)).orElse(null);
     }
 
     @Override
@@ -198,7 +205,7 @@ public final class DefaultStrandRegistry implements StrandRegistry {
 
     @Override
     public @Nullable MechanicModule findModule(WeaveKey id) {
-        return id == null ? null : modules.get(id);
+        return id == null ? null : modules.find(id.asString()).orElse(null);
     }
 
     @Override

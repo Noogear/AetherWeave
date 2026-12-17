@@ -1,16 +1,11 @@
 package com.aether.weave.plugin.sandbox;
 
 import com.aether.protection.combat.CombatProtectionProbe;
-import com.aether.protection.sandbox.ManagedBlockService;
-import com.aether.runtime.scheduler.AetherScheduler;
 import com.aether.protection.sandbox.TempBlockService.ChunkKey;
-import com.google.gson.Gson;
-import com.google.gson.reflect.TypeToken;
+import com.aether.runtime.scheduler.AetherScheduler;
 import org.bukkit.Bukkit;
-import org.bukkit.Chunk;
 import org.bukkit.Location;
 import org.bukkit.Material;
-import org.bukkit.NamespacedKey;
 import org.bukkit.Particle;
 import org.bukkit.Sound;
 import org.bukkit.World;
@@ -24,8 +19,6 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.world.ChunkUnloadEvent;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.persistence.PersistentDataContainer;
-import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
@@ -34,13 +27,9 @@ import org.jetbrains.annotations.Nullable;
 import org.joml.AxisAngle4f;
 import org.joml.Vector3f;
 
-import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.Iterator;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -59,8 +48,6 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class WorldSandboxService implements Listener, AutoCloseable {
 
-    private static final Gson GSON = new Gson();
-    private static final Type LINK_MAP_TYPE = new TypeToken<Map<String, List<String>>>() {}.getType();
     private static final int MAX_CORPSES = 2048;
     private static final int MAX_SNARES = 512;
 
@@ -95,119 +82,35 @@ public final class WorldSandboxService implements Listener, AutoCloseable {
         }
     }
 
-    private final NamespacedKey linkPdcKey;
     private final AetherScheduler scheduler;
     private final @Nullable CombatProtectionProbe combatProtection;
-    private final ConcurrentHashMap<ChunkKey, Map<String, List<String>>> linkCache = new ConcurrentHashMap<>();
+    private final BlockLinkStore blockLinks;
+    private final ItemEscrowStore escrow;
     private final ConcurrentHashMap<ChunkKey, Set<CorpseMarker>> corpsesByChunk = new ConcurrentHashMap<>();
     private final AtomicInteger corpseCount = new AtomicInteger(0);
     private final ConcurrentHashMap<ChunkKey, Set<SnareTrap>> snaresByChunk = new ConcurrentHashMap<>();
     private final AtomicInteger snareCount = new AtomicInteger(0);
-    private final ConcurrentHashMap<UUID, ConcurrentHashMap<String, ItemStack>> itemEscrow = new ConcurrentHashMap<>();
     private final Set<ItemDisplay> activeGlobes = ConcurrentHashMap.newKeySet();
-    private volatile @Nullable Runnable onLinksUsed;
 
     public void setOnLinksUsed(@Nullable Runnable onLinksUsed) {
-        this.onLinksUsed = onLinksUsed;
+        blockLinks.setOnLinksUsed(onLinksUsed);
     }
 
     public WorldSandboxService(Plugin plugin, AetherScheduler scheduler, @Nullable CombatProtectionProbe combatProtection) {
-        this.linkPdcKey = new NamespacedKey(plugin, "block_links");
         this.scheduler = scheduler;
         this.combatProtection = combatProtection;
+        this.blockLinks = new BlockLinkStore(plugin);
+        this.escrow = new ItemEscrowStore(scheduler);
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onChunkUnload(ChunkUnloadEvent event) {
-        linkCache.remove(ChunkKey.of(event.getChunk()));
+        blockLinks.evictChunk(event.getChunk());
     }
 
-    // ---- 1. Write-through cached Chunk-PDC cross-region block links ----
-
-    public void linkBlocks(Block source, Block target) {
-        if (source == null || target == null) return;
-        Chunk chunk = source.getChunk();
-        Map<String, List<String>> map = mutableLinks(chunk);
-        String local = ManagedBlockService.localKey(source);
-        Set<String> list = new LinkedHashSet<>(map.getOrDefault(local, List.of()));
-        if (list.size() >= 8) return;
-        list.add(encodeGlobal(target));
-        map.put(local, List.copyOf(list));
-        writeLinks(chunk, map);
-        Runnable hook = this.onLinksUsed;
-        if (hook != null) hook.run();
-    }
-
-    public List<Location> linkedBlocks(Block source) {
-        if (source == null) return List.of();
-        Map<String, List<String>> map = readLinks(source.getChunk());
-        if (map.isEmpty()) return List.of();
-        List<String> raw = map.get(ManagedBlockService.localKey(source));
-        if (raw == null || raw.isEmpty()) return List.of();
-        List<Location> out = new ArrayList<>(raw.size());
-        for (String enc : raw) {
-            Location l = decodeGlobal(enc);
-            if (l != null) out.add(l);
-        }
-        return out;
-    }
-
-    public void unlinkBlock(Block source) {
-        if (source == null) return;
-        Chunk chunk = source.getChunk();
-        Map<String, List<String>> map = readLinks(chunk);
-        if (map.isEmpty()) return;
-        if (map.remove(ManagedBlockService.localKey(source)) != null) {
-            writeLinks(chunk, map);
-        }
-    }
-
-    private Map<String, List<String>> readLinks(Chunk chunk) {
-        return linkCache.computeIfAbsent(ChunkKey.of(chunk), _ -> {
-            String raw = chunk.getPersistentDataContainer().get(linkPdcKey, PersistentDataType.STRING);
-            if (raw == null || raw.isBlank()) return Map.of();
-            try {
-                Map<String, List<String>> parsed = GSON.fromJson(raw, LINK_MAP_TYPE);
-                return (parsed == null || parsed.isEmpty()) ? Map.of() : new LinkedHashMap<>(parsed);
-            } catch (RuntimeException ex) {
-                return Map.of();
-            }
-        });
-    }
-
-    private Map<String, List<String>> mutableLinks(Chunk chunk) {
-        Map<String, List<String>> cur = readLinks(chunk);
-        if (cur instanceof LinkedHashMap<String, List<String>>) return cur;
-        Map<String, List<String>> mutable = new LinkedHashMap<>();
-        linkCache.put(ChunkKey.of(chunk), mutable);
-        return mutable;
-    }
-
-    private void writeLinks(Chunk chunk, Map<String, List<String>> map) {
-        PersistentDataContainer pdc = chunk.getPersistentDataContainer();
-        if (map.isEmpty()) {
-            pdc.remove(linkPdcKey);
-            linkCache.put(ChunkKey.of(chunk), Map.of());
-        } else {
-            pdc.set(linkPdcKey, PersistentDataType.STRING, GSON.toJson(map));
-        }
-    }
-
-    private static String encodeGlobal(Block b) {
-        return b.getWorld().getUID() + ":" + b.getX() + ":" + b.getY() + ":" + b.getZ();
-    }
-
-    private static @Nullable Location decodeGlobal(String enc) {
-        String[] parts = enc.split(":");
-        if (parts.length != 4) return null;
-        try {
-            World w = Bukkit.getWorld(UUID.fromString(parts[0]));
-            if (w == null) return null;
-            return new Location(w, Integer.parseInt(parts[1]), Integer.parseInt(parts[2]), Integer.parseInt(parts[3]));
-        } catch (IllegalArgumentException ex) {
-            return null;
-        }
-    }
+    public void linkBlocks(Block source, Block target) { blockLinks.linkBlocks(source, target); }
+    public List<Location> linkedBlocks(Block source) { return blockLinks.linkedBlocks(source); }
+    public void unlinkBlock(Block source) { blockLinks.unlinkBlock(source); }
 
     // ---- 2. Chunk-bucketed spatial corpse marker pool ----
 
@@ -410,64 +313,16 @@ public final class WorldSandboxService implements Listener, AutoCloseable {
         }
     }
 
-    // ---- 5. Race-free transactional item escrow ----
-
-    public boolean escrowItem(UUID ownerId, String token, ItemStack item) {
-        if (ownerId == null || token == null || item == null || item.getType().isAir()) return false;
-        var map = itemEscrow.computeIfAbsent(ownerId, _ -> new ConcurrentHashMap<>());
-        return map.putIfAbsent(token, item.clone()) == null;
-    }
-
-    /** Retains the escrow token until delivery executes on the owner's entity thread (prevents quit-race loss). */
-    public void returnEscrow(UUID ownerId, String token) {
-        Player p = Bukkit.getPlayer(ownerId);
-        if (p == null || !p.isOnline()) return;
-        scheduler.runHereOrForEntity(p, () -> {
-            if (!p.isOnline()) return;
-            var map = itemEscrow.get(ownerId);
-            if (map == null) return;
-            ItemStack stack = map.remove(token);
-            if (stack == null) return;
-            if (map.isEmpty()) itemEscrow.remove(ownerId, map);
-            var left = p.getInventory().addItem(stack);
-            left.values().forEach(rem -> p.getWorld().dropItemNaturally(p.getLocation(), rem));
-        }, null);
-    }
-
-    public void returnAllEscrow(Player player) {
-        if (player == null) return;
-        var map = itemEscrow.remove(player.getUniqueId());
-        if (map == null || map.isEmpty()) return;
-        for (ItemStack stack : map.values()) {
-            var left = player.getInventory().addItem(stack);
-            left.values().forEach(rem -> player.getWorld().dropItemNaturally(player.getLocation(), rem));
-        }
-    }
-
-    /** Returns escrowed items safely on death: adds to death drops when keepInventory is false, or preserves into inventory. */
+    public boolean escrowItem(UUID ownerId, String token, ItemStack item) { return escrow.escrowItem(ownerId, token, item); }
+    public void returnEscrow(UUID ownerId, String token) { escrow.returnEscrow(ownerId, token); }
+    public void returnAllEscrow(Player player) { escrow.returnAllEscrow(player); }
     public void releaseEscrowOnDeath(Player player, boolean keepInventory, List<ItemStack> deathDrops) {
-        if (player == null) return;
-        var map = itemEscrow.remove(player.getUniqueId());
-        if (map == null || map.isEmpty()) return;
-        for (ItemStack stack : map.values()) {
-            if (!keepInventory && deathDrops != null) {
-                deathDrops.add(stack);
-            } else {
-                var left = player.getInventory().addItem(stack);
-                left.values().forEach(rem -> player.getWorld().dropItemNaturally(player.getLocation(), rem));
-            }
-        }
+        escrow.releaseEscrowOnDeath(player, keepInventory, deathDrops);
     }
 
     @Override
     public void close() {
-        for (UUID pid : itemEscrow.keySet().toArray(UUID[]::new)) {
-            Player p = Bukkit.getPlayer(pid);
-            if (p != null && (Bukkit.getServer() == null || Bukkit.isOwnedByCurrentRegion(p))) {
-                returnAllEscrow(p);
-            }
-        }
-        itemEscrow.clear();
+        escrow.closeAll();
         for (ItemDisplay d : activeGlobes.toArray(ItemDisplay[]::new)) {
             activeGlobes.remove(d);
             if (d.isValid() && (Bukkit.getServer() == null || Bukkit.isOwnedByCurrentRegion(d))) {
@@ -478,6 +333,6 @@ public final class WorldSandboxService implements Listener, AutoCloseable {
         corpseCount.set(0);
         snaresByChunk.clear();
         snareCount.set(0);
-        linkCache.clear();
+        blockLinks.clearCache();
     }
 }

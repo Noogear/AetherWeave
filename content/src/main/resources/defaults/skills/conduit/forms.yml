@@ -1,156 +1,202 @@
-# 灵纹织脉 — 7 项核心元素与奥术施法技能（支持霜火联动与织机符文改写）
+# 灵纹织脉技能配置
 skills:
   frost_bolt:
     name: "<aqua>霜寒箭</aqua>"
     icon: PACKED_ICE
-    lore: "发射高速霜寒弹道造成 <aqua>{dmg}</aqua> 冰伤，减速并施加<aqua>霜寒标记</aqua>（可被余烬火环引爆）"
+    lore: "发射高速霜寒弹道，减速并施加<aqua>霜寒标记</aqua>（可被余烬火环引爆）"
     max-level: 5
     capacity-cost: 1
     sockets: 2
     tags: [skill.active, skill.magic, skill.conduit, skill.element.frost, delivery.projectile]
-    vars:
-      dmg: { value: "5.5 + level * 2.2", unit: "点" }
-      mana: { value: "10 + level * 1.2", unit: "魔力" }
-    on-slot-cast:
-      cd: "max(1.2s, 2.4s - level * 0.2s)"
-      cost: { mana: mana, refund-on-miss: true }
-      delivery: { type: projectile, speed: 1.7, range: 26, particle: SNOWFLAKE }
-      do:
-        - damage: { amount: dmg, element: frost }
-        - potion: "slowness 1 3s"
-        - tag: "+state.marked.frostbite 6s"
+    rules:
+      - id: view_stats
+        on: always
+        do:
+          - var.set: { name: dmg, expr: "5.5 + level * 2.2" }
+          - var.set: { name: mana, expr: "10 + level * 1.2" }
+          - view.append_lore: "<gray>冰霜伤害: <aqua>{dmg}</aqua> 点 · 消耗 <blue>{mana}</blue> 魔力</gray>"
+      - id: cast_bolt
+        on: slot_cast
+        cd: "max(1.2s, 2.4s - level * 0.2s)"
+        cost: { mana: "10 + level * 1.2", refund-on-miss: true }
+        delivery: { type: projectile, speed: 1.7, range: 26, particle: SNOWFLAKE }
+        do:
+          - damage: { target: { type: raycast, range: 26, team: enemy }, amount: "5.5 + level * 2.2", element: frost }
+          - potion: { target: { type: raycast, range: 26, team: enemy }, type: slowness, amp: 1, duration: 3s }
+          - tag: { target: { type: raycast, range: 26, team: enemy }, tag: state.marked.frostbite, duration: 6s }
+      - id: lv3_frost_pierce
+        on: slot_cast
+        when: ["level >= 3", "in_water"]
+        locked-preview: "<dark_gray>🔒 Lv.3 解锁: 处于水中施放时额外追加 4 点极寒穿透冰伤</dark_gray>"
+        do:
+          - damage: { target: { type: raycast, range: 26, team: enemy }, amount: 4.0, element: frost }
 
   ember_ring:
     name: "<#f97316>余烬火环</#f97316>"
     icon: BLAZE_POWDER
-    lore: "引爆自身周围 <white>{rad}</white> 格火环造成 <gold>{dmg}</gold> 烈焰伤；若敌人带有<aqua>霜寒标记</aqua>则额外引爆霜火震荡并获得护盾"
+    lore: "引爆自身周围烈焰火环；若敌人带有<aqua>霜寒标记</aqua>则引爆霜火震荡并获得护盾"
     parents: [frost_bolt]
     max-level: 5
     capacity-cost: 1
     sockets: 2
     tags: [skill.active, skill.magic, skill.conduit, skill.element.fire, area.aoe]
-    vars:
-      rad: { value: "4.5 + level * 0.5", unit: "格" }
-      dmg: { value: "6 + level * 2.4", unit: "点" }
-      det: { value: "5 + level * 2.5", unit: "点" }
-    on-slot-cast:
-      cd: "max(3s, 6s - level * 0.5s)"
-      cost: { mana: 18, refund-on-miss: true }
-      do:
-        - to: { type: sphere, radius: rad, team: enemy, max: 10 }
-          run:
-            - damage: { amount: dmg, element: fire }
-            - ignite: 3s
-            - if:
-                when: ["target.has-tag(state.marked.frostbite)"]
-                do:
-                  - damage: { amount: det, element: fire }
-                  - tag: "-state.marked.frostbite"
-                  - knockback: 0.5
-                  - to: self
-                    run: [{ shield: "3 + level" }]
-      vfx: [{ ref: frost_nova_cue }]
+    rules:
+      - id: view_stats
+        on: always
+        do:
+          - var.set: { name: rad, expr: "4.5 + level * 0.5" }
+          - var.set: { name: dmg, expr: "6 + level * 2.4" }
+          - var.set: { name: det, expr: "5 + level * 2.5" }
+          - view.append_lore: "<gray>火环范围: <white>{rad}</white> 格 · 烈焰 <gold>{dmg}</gold> 点 · 霜火引爆 <aqua>+{det}</aqua> 点</gray>"
+      - id: ring_burn
+        on: slot_cast
+        cd: "max(3s, 6s - level * 0.5s)"
+        cost: { mana: 18, refund-on-miss: true }
+        do:
+          - damage: { target: { type: sphere, radius: "4.5 + level * 0.5", team: enemy, max: 10 }, amount: "6 + level * 2.4", element: fire }
+          - ignite: { target: { type: sphere, radius: "4.5 + level * 0.5", team: enemy, max: 10 }, duration: 3s }
+        vfx: [{ ref: frost_nova_cue }]
+      - id: frostfire_shatter
+        on: slot_cast
+        when: ["target_tag:state.marked.frostbite"]
+        do:
+          - damage: { target: { type: sphere, radius: "4.5 + level * 0.5", team: enemy, max: 10 }, amount: "5 + level * 2.5", element: fire }
+          - tag: { target: { type: sphere, radius: "4.5 + level * 0.5", team: enemy, max: 10 }, tag: state.marked.frostbite, remove: true }
+          - push: { target: { type: sphere, radius: "4.5 + level * 0.5", team: enemy, max: 10 }, power: 0.5, y: 0.25 }
+          - shield: { target: self, amount: "3 + level", duration: 6s }
 
   arc_lightning:
     name: "<yellow>连锁雷弧</yellow>"
     icon: LIGHTNING_ROD
-    lore: "向视线目标释放跳跃雷弧，连续弹射最多 <yellow>{jumps}</yellow> 个敌人造成 <yellow>{dmg}</yellow> 雷伤"
+    lore: "向视线目标释放跳跃雷弧，连续弹射多名敌人造成雷霆伤害"
     parents: [frost_bolt]
     max-level: 5
     capacity-cost: 1
     sockets: 2
     tags: [skill.active, skill.magic, skill.conduit, skill.element.lightning, delivery.projectile]
-    vars:
-      jumps: { value: "2 + level", unit: "名" }
-      dmg: { value: "5.5 + level * 2.4", unit: "点" }
-    on-slot-cast:
-      cd: "max(3.5s, 7s - level * 0.6s)"
-      cost: { mana: 20, refund-on-miss: true }
-      target: { type: chain, range: 16, jump-radius: 6, max-jumps: jumps, team: enemy }
-      do:
-        - damage: { amount: dmg, element: lightning }
-        - lightning: { cosmetic: true }
+    rules:
+      - id: view_stats
+        on: always
+        do:
+          - var.set: { name: jumps, expr: "2 + level" }
+          - var.set: { name: dmg, expr: "5.5 + level * 2.4" }
+          - view.append_lore: "<gray>雷弧弹射: <yellow>{jumps}</yellow> 名目标 · 每段 <yellow>{dmg}</yellow> 雷伤</gray>"
+      - id: chain_zap
+        on: slot_cast
+        cd: "max(3.5s, 7s - level * 0.6s)"
+        cost: { mana: 20, refund-on-miss: true }
+        do:
+          - damage: { target: { type: chain, start: self, bounces: "2 + level", range: 8, team: enemy }, amount: "5.5 + level * 2.4", element: lightning }
+          - lightning: { target: { type: chain, start: self, bounces: "2 + level", range: 8, team: enemy }, cosmetic: true }
 
   arcane_zone:
     name: "<light_purple>奥术法阵</light_purple>"
     icon: AMETHYST_SHARD
-    lore: "在脚下展开持续 <white>5s</white> 的奥术领域，每秒对范围内敌人造成 <light_purple>{dmg}</light_purple> 魔伤并减速"
+    lore: "在脚下展开持续 <white>5s</white> 的奥术领域，每秒对范围内敌人造成魔伤并减速"
     parents: [ember_ring]
     max-level: 5
     capacity-cost: 2
     sockets: 2
     tags: [skill.active, skill.magic, skill.conduit, delivery.zone, area.aoe]
-    vars:
-      rad: { value: "4 + level * 0.4", unit: "格" }
-      dmg: { value: "2.5 + level * 1.2", unit: "点" }
-    on-slot-cast:
-      cd: "max(8s, 14s - level * 1s)"
-      cost: { mana: 26 }
-      delivery: { type: zone, radius: rad, duration: 5s, period: 1s, team: enemy, particle: ENCHANT }
-      do:
-        - damage: { amount: dmg, element: magic }
-        - potion: "slowness 1 2s"
+    anchors:
+      arcane_circle: { max: 1, ttl: 5s, visual: NONE }
+    rules:
+      - id: view_stats
+        on: always
+        do:
+          - var.set: { name: rad, expr: "4 + level * 0.4" }
+          - var.set: { name: dmg, expr: "2.5 + level * 1.2" }
+          - view.append_lore: "<gray>法阵半径: <white>{rad}</white> 格 · 每秒 <light_purple>{dmg}</light_purple> 魔伤</gray>"
+      - id: deploy_zone
+        on: slot_cast
+        cd: "max(8s, 14s - level * 1s)"
+        cost: { mana: 26 }
+        delivery: { type: zone, radius: "4 + level * 0.4", duration: 5s, period: 1s, team: enemy, particle: ENCHANT }
+        do:
+          - anchor.spawn: { key: arcane_circle, at: self, ttl: 5s }
+          - damage: { target: { type: sphere, origin: self, radius: "4 + level * 0.4", team: enemy, max: 10 }, amount: "2.5 + level * 1.2", element: magic }
+          - potion: { target: { type: sphere, origin: self, radius: "4 + level * 0.4", team: enemy, max: 10 }, type: slowness, amp: 1, duration: 2s }
+      - id: zone_pulse
+        on: anchor.tick(arcane_circle, 1s)
+        do:
+          - damage: { target: { type: sphere, origin: anchor.arcane_circle, radius: "4 + level * 0.4", team: enemy, max: 10 }, amount: "2.5 + level * 1.2", element: magic }
+          - potion: { target: { type: sphere, origin: anchor.arcane_circle, radius: "4 + level * 0.4", team: enemy, max: 10 }, type: slowness, amp: 1, duration: 2s }
 
   mana_shield:
     name: "<#38bdf8>魔力护盾</#38bdf8>"
     icon: HEART_OF_THE_SEA
-    lore: "受到伤害时自动消耗魔力抵消最多 <aqua>{pct}</aqua> 伤害（魔力不足时自动衰减）"
+    lore: "受到伤害时自动消耗魔力抵消一定比例伤害（魔力不足时自动衰减）"
     parents: [frost_bolt]
     max-level: 5
     capacity-cost: 1
     tags: [skill.reactive, skill.magic, skill.conduit, skill.defense]
-    vars:
-      pct: "20% + level * 8%"
-    on-damaged:
-      cd: 500ms
-      do:
-        - absorb-with-resource: { resource: mana, ratio: pct, cost-per-damage: 2.2, pause-regen: 2s }
+    rules:
+      - id: view_stats
+        on: always
+        do:
+          - var.set: { name: pct, expr: "20 + level * 8" }
+          - view.append_lore: "<gray>魔力抵伤比例: <aqua>{pct}%</aqua></gray>"
+      - id: absorb
+        on: damaged
+        cd: 500ms
+        do:
+          - absorb-with-resource: { resource: mana, ratio: "0.2 + level * 0.08", cost-per-damage: 2.2, pause-regen: 2s }
 
   sonic_lance:
     name: "<dark_aqua>回响声波</dark_aqua>"
     icon: ECHO_SHARD
-    lore: "凝聚穿透声波贯穿前方 <white>{dist}</white> 格所有目标，造成 <dark_aqua>{dmg}</dark_aqua> 穿透魔伤"
+    lore: "凝聚穿透声波贯穿前方所有目标，造成穿透魔伤"
     parents: [arc_lightning]
     max-level: 5
     capacity-cost: 2
     sockets: 2
     tags: [skill.active, skill.magic, skill.conduit, delivery.beam, delivery.projectile]
-    vars:
-      dist: { value: "12 + level * 2", unit: "格" }
-      dmg: { value: "7 + level * 3.0", unit: "点" }
-    on-slot-cast:
-      cd: "max(4s, 8s - level * 0.7s)"
-      cost: { mana: 24, refund-on-miss: true }
-      delivery: { type: beam, range: dist, pierce: 6, particle: SONIC_BOOM }
-      do:
-        - sonic-boom: { damage: dmg }
+    rules:
+      - id: view_stats
+        on: always
+        do:
+          - var.set: { name: dist, expr: "12 + level * 2" }
+          - var.set: { name: dmg, expr: "7 + level * 3.0" }
+          - view.append_lore: "<gray>穿透距离: <white>{dist}</white> 格 · 声波伤害 <dark_aqua>{dmg}</dark_aqua> 点</gray>"
+      - id: lance
+        on: slot_cast
+        cd: "max(4s, 8s - level * 0.7s)"
+        cost: { mana: 24, refund-on-miss: true }
+        delivery: { type: beam, range: "12 + level * 2", pierce: 6, particle: SONIC_BOOM }
+        do:
+          - sonic-boom: { target: { type: line, from: self, length: "12 + level * 2", width: 2.0, team: enemy, max: 8 }, damage: "7 + level * 3.0" }
 
   starfall_burst:
     name: "<gradient:#60a5fa:#c084fc>星落聚爆</gradient>"
     icon: NETHER_STAR
     glow: true
-    lore: "唤落两段星陨冲击：先引爆 <light_purple>{dmg1}</light_purple> 奥术震荡，1 秒后追加 <dark_purple>{dmg2}</dark_purple> 虚空坍缩"
+    lore: "唤落两段星陨冲击：先引爆奥术震荡聚怪，1 秒后星核坍缩追加虚空爆破"
     parents: [arcane_zone, sonic_lance]
     max-level: 5
     capacity-cost: 2
     sockets: 2
     advancement: { frame: CHALLENGE }
     tags: [skill.active, skill.magic, skill.conduit, skill.element.void, area.aoe]
-    vars:
-      dmg1: { value: "6 + level * 2.5", unit: "点" }
-      dmg2: { value: "8 + level * 3.2", unit: "点" }
-    on-slot-cast:
-      cd: "max(9s, 16s - level * 1.2s)"
-      cost: { mana: 34 }
-      do:
-        - to: { type: sphere, radius: 5.5, team: enemy, max: 12 }
-          run:
-            - damage: { amount: dmg1, element: magic }
-            - pull: 0.45
-        - delay:
-            ticks: 20
-            do:
-              - to: { type: sphere, radius: 5.5, team: enemy, max: 12 }
-                run:
-                  - damage: { amount: dmg2, element: void }
-      vfx: [{ ref: chrono_pulse }]
+    anchors:
+      starfall_core: { max: 1, ttl: 1s, visual: NONE }
+    rules:
+      - id: view_stats
+        on: always
+        do:
+          - var.set: { name: dmg1, expr: "6 + level * 2.5" }
+          - var.set: { name: dmg2, expr: "8 + level * 3.2" }
+          - view.append_lore: "<gray>一段奥术 <light_purple>{dmg1}</light_purple> 点 → 1s 后虚空坍缩 <dark_purple>{dmg2}</dark_purple> 点</gray>"
+      - id: phase1_impact
+        on: slot_cast
+        cd: "max(9s, 16s - level * 1.2s)"
+        cost: { mana: 34 }
+        do:
+          - anchor.spawn: { key: starfall_core, at: self, ttl: 1s }
+          - damage: { target: { type: sphere, origin: self, radius: 5.5, team: enemy, max: 12 }, amount: "6 + level * 2.5", element: magic }
+          - pull: { target: { type: sphere, origin: self, radius: 5.5, team: enemy, max: 12 }, power: 0.45 }
+        vfx: [{ ref: chrono_pulse }]
+      - id: phase2_collapse
+        on: anchor.expire(starfall_core)
+        do:
+          - damage: { target: { type: sphere, origin: anchor.starfall_core, radius: 5.5, team: enemy, max: 12 }, amount: "8 + level * 3.2", element: void }
+        vfx: [{ ref: rift_flash }]

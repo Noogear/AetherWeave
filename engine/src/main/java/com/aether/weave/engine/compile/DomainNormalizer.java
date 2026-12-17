@@ -11,21 +11,14 @@ import com.aether.weave.api.model.DomainDefinitions;
 import com.aether.weave.api.model.DomainDefinitions.*;
 import com.aether.weave.api.model.LoomModels.*;
 import com.aether.weave.api.model.WeaveSpecs.*;
-import com.aether.runtime.tag.HierarchicalTag;
 import net.kyori.adventure.bossbar.BossBar;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
+import java.util.*;
 
-import static com.aether.weave.engine.compile.WeaveNormalizer.*;
+import static com.aether.weave.engine.compile.FoldYamlParser.*;
 
-/** Normalizes disciplines, augments, loot pools, damage types, XP sources, stats, resources, event mappings, and strands. */
+/** Normalizes disciplines, recipes, loot pools, damage types, XP sources, stats, resources, event mappings, and cue strands. */
 final class DomainNormalizer {
 
     private DomainNormalizer() {}
@@ -35,14 +28,14 @@ final class DomainNormalizer {
         String brief = "";
         List<String> detail = List.of();
         ConfigNode loreNode = root.child("lore");
-        if (loreNode instanceof ConfigNode.ScalarNode s) {
+        if (loreNode instanceof ConfigNode.ScalarNode s && s.value() != null) {
             detail = List.of(s.value().toString());
         } else if (loreNode instanceof ConfigNode.ListNode l) {
             detail = stringList(l);
         } else if (loreNode instanceof ConfigNode.MapNode lm) {
             brief = str(lm, "brief", "");
             ConfigNode dn = lm.child("detail");
-            if (dn instanceof ConfigNode.ScalarNode ds) detail = List.of(ds.value().toString());
+            if (dn instanceof ConfigNode.ScalarNode ds && ds.value() != null) detail = List.of(ds.value().toString());
             else if (dn instanceof ConfigNode.ListNode dl) detail = stringList(dl);
         }
         return new DisplayMeta(name, brief, detail, str(root, "icon", "BOOK"),
@@ -72,60 +65,6 @@ final class DomainNormalizer {
                 boolVal(root, "enabled", true), sourcePath);
     }
 
-    static AugmentDefinition normalizeAugment(String defaultKey, @Nullable String sourcePath, ConfigNode.MapNode root, ConfigDiagnostics diag) {
-        WeaveKey id = WeaveKey.parse(str(root, "id", defaultKey), "augment");
-        DisplayMeta display = parseDisplay(root, id.key());
-        Set<HierarchicalTag> compat = parseTags(root.child("compatible-tags"), diag, "compatible-tags");
-        Set<HierarchicalTag> incompat = parseTags(root.child("incompatible-tags"), diag, "incompatible-tags");
-        Map<String, Double> mults = new LinkedHashMap<>();
-        if (root.child("multipliers") instanceof ConfigNode.MapNode mm) {
-            for (var e : mm.entries().values()) {
-                Double d = nullableDouble(e.value());
-                if (d != null) mults.put(UnitParser.normalizeVarName(e.key()), d);
-            }
-        }
-        for (String shortKey : List.of("cost-multiplier", "cooldown-multiplier", "damage-multiplier", "radius-multiplier", "duration-multiplier", "charge-bonus")) {
-            Double d = nullableDouble(root.child(shortKey));
-            if (d != null) mults.put(UnitParser.normalizeVarName(shortKey), d);
-        }
-        Map<String, Object> targetRewrite = new LinkedHashMap<>();
-        if (root.child("rewrite") instanceof ConfigNode.MapNode rm) targetRewrite.putAll(toRawMap(rm));
-        for (String rwKey : List.of("chain-entities", "chain", "split-projectile", "split", "pierce", "homing", "expand-aoe", "echo-delay", "echo-power")) {
-            ConfigNode rn = root.child(rwKey);
-            if (rn == null) continue;
-            String nk = UnitParser.normalizeVarName(rwKey);
-            targetRewrite.put("echo_delay".equals(nk) ? "echo_delay_ticks" : nk,
-                    "echo_delay".equals(nk) ? UnitParser.parseTicks(rn.rawValue(), 6L, false) : rn.rawValue());
-        }
-        List<EffectNode> appendEffects = TargetDeliveryNormalizer.parseEffects(root.child("append-effects"), diag);
-        List<CueSpec> overrideCues = CueAndModifierNormalizer.parseCues(root.child("vfx-override") != null ? root.child("vfx-override") : root.child("override-cues"));
-        List<CueSpec> appendCues = CueAndModifierNormalizer.parseCues(root.child("vfx-append") != null ? root.child("vfx-append") : root.child("append-cues"));
-        DomainDefinitions.AugmentUnlockRule unlockRule = parseAugmentUnlock(root.child("unlock"));
-        RuneRarity rarity = RuneRarity.parse(str(root, "rarity", null));
-        RuneTopology topology = RuneTopology.parse(str(root, "topology", null));
-        int loadCost = Math.max(0, intVal(root, "load-cost", rarity == RuneRarity.MASTERWORK ? 2 : 1));
-        double rankScale = Math.max(0.0, doubleVal(root, "rank-scale", 0.15));
-        String itemId = str(root, "item", null);
-        return new AugmentDefinition(id, display, compat, incompat, str(root, "unique-group", null),
-                mults, targetRewrite, str(root, "convert-damage-type", null), doubleVal(root, "convert-ratio", 1.0),
-                appendEffects, overrideCues, appendCues, sourcePath, unlockRule,
-                rarity, topology, loadCost, rankScale, itemId);
-    }
-
-    static ConduitDefinition normalizeConduit(String defaultKey, @Nullable String sourcePath, ConfigNode.MapNode root) {
-        WeaveKey id = WeaveKey.parse(str(root, "id", defaultKey), "conduit");
-        DisplayMeta display = parseDisplay(root, id.key());
-        ConduitTrigger trigger = ConduitTrigger.parse(str(root, "trigger", "on-hit"));
-        RuneRarity rarity = RuneRarity.parse(str(root, "rarity", "EPIC"));
-        int loadCost = Math.max(0, intVal(root, "load-cost", 2));
-        double powerScale = doubleVal(root, "power-scale", 0.65);
-        double cdSec = doubleVal(root, "cooldown", 2.5);
-        double chance = doubleVal(root, "chance", 1.0);
-        String itemId = str(root, "item", null);
-        DomainDefinitions.AugmentUnlockRule unlockRule = parseAugmentUnlock(root.child("unlock"));
-        return new ConduitDefinition(id, display, trigger, rarity, loadCost, powerScale, cdSec, chance, itemId, unlockRule, sourcePath);
-    }
-
     static RuneRecipeSpec normalizeRecipe(String defaultKey, @Nullable String sourcePath, ConfigNode.MapNode root) {
         WeaveKey id = WeaveKey.parse(str(root, "id", defaultKey), "recipe");
         DisplayMeta display = parseDisplay(root, id.key());
@@ -147,10 +86,11 @@ final class DomainNormalizer {
         WeaveKey reqAspect = (reqAspectRaw != null && !reqAspectRaw.isBlank())
                 ? WeaveKey.tryParse(reqAspectRaw, WeaveKey.DEFAULT_NAMESPACE) : null;
         int reqLevel = Math.max(0, intVal(root, "require-level", 0));
-        return new RuneRecipeSpec(id, display, resultId, resultKind, resultKind == RecipeKind.ITEM ? rawResult : null, amount, expLevels, dustCost, ingredients, reqAspect, reqLevel, sourcePath);
+        return new RuneRecipeSpec(id, display, resultId, resultKind, resultKind == RecipeKind.ITEM ? rawResult : null,
+                amount, expLevels, dustCost, ingredients, reqAspect, reqLevel, sourcePath);
     }
 
-    private static DomainDefinitions.AugmentUnlockRule parseAugmentUnlock(@Nullable ConfigNode node) {
+    static DomainDefinitions.AugmentUnlockRule parseAugmentUnlock(@Nullable ConfigNode node) {
         if (node == null) return DomainDefinitions.AugmentUnlockRule.MANUAL;
         if (node instanceof ConfigNode.ScalarNode s && s.value() != null) {
             String raw = s.value().toString().trim().toLowerCase(Locale.ROOT);
@@ -211,7 +151,7 @@ final class DomainNormalizer {
                 ? DomainDefinitions.parseBossBarColorOrNull(str(bb, "color", null))
                 : null;
         AntiAbuseSpec defaultAbuse = root.child("default") instanceof ConfigNode.MapNode dm
-                ? BehaviorNormalizer.parseAntiAbuse(dm.child("anti-abuse"), AntiAbuseSpec.NONE, diag)
+                ? FoldYamlParser.parseAntiAbuse(dm.child("anti-abuse"), AntiAbuseSpec.NONE, diag)
                 : AntiAbuseSpec.NONE;
         List<XpSourceDefinition> list = new ArrayList<>();
         if (root.child("sources") instanceof ConfigNode.MapNode sm) {
@@ -220,12 +160,12 @@ final class DomainNormalizer {
                 String rawXp = rawScalarStr(entry.child("xp"));
                 String xp = normalizeExprPreservingPapi(rawXp != null ? rawXp : "0", false);
                 AntiAbuseSpec abuse = entry.child("anti-abuse") != null
-                        ? BehaviorNormalizer.parseAntiAbuse(entry.child("anti-abuse"), defaultAbuse, diag)
+                        ? FoldYamlParser.parseAntiAbuse(entry.child("anti-abuse"), defaultAbuse, diag)
                         : defaultAbuse;
                 list.add(new XpSourceDefinition(
                         WeaveKey.of(disciplineId.key(), e.key()), disciplineId,
-                        str(entry, "on", "block_break"), BehaviorNormalizer.parseWhen(entry.child("when")),
-                        BehaviorNormalizer.parseCount(entry), xp, abuse, bossBarColor));
+                        str(entry, "on", "block_break"), FoldYamlParser.parseWhenStrings(entry.child("when")),
+                        FoldYamlParser.parseCount(entry), xp, abuse, bossBarColor));
             }
         }
         return list;
@@ -296,30 +236,18 @@ final class DomainNormalizer {
         return out;
     }
 
-    static WeaveRegistrySnapshot.StrandLibrary normalizeStrands(List<ConfigNode.MapNode> docs, ConfigDiagnostics diag) {
+    static WeaveRegistrySnapshot.StrandLibrary normalizeStrands(List<ConfigNode.MapNode> docs) {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
-        Map<String, TargeterSpec> targets = new LinkedHashMap<>();
-        Map<String, List<EffectNode>> effects = new LinkedHashMap<>();
         Map<String, List<CueSpec>> cues = new LinkedHashMap<>();
         for (ConfigNode.MapNode doc : docs) {
             if (doc.child("conditions") instanceof ConfigNode.MapNode cm) {
-                for (var e : cm.entries().values()) conditions.put(e.key(), BehaviorNormalizer.parseWhen(e.value()));
-            }
-            if (doc.child("targets") instanceof ConfigNode.MapNode tm) {
-                for (var e : tm.entries().values()) {
-                    TargeterSpec t = TargetDeliveryNormalizer.parseTargeter(e.value(), diag);
-                    if (t != null) targets.put(e.key(), t);
-                }
-            }
-            if (doc.child("effects") instanceof ConfigNode.MapNode em) {
-                for (var e : em.entries().values()) effects.put(e.key(), TargetDeliveryNormalizer.parseEffects(e.value(), diag));
+                for (var e : cm.entries().values()) conditions.put(e.key(), FoldYamlParser.parseWhenStrings(e.value()));
             }
             if (doc.child("cues") instanceof ConfigNode.MapNode qm) {
-                for (var e : qm.entries().values()) cues.put(e.key(), CueAndModifierNormalizer.parseCues(e.value()));
+                for (var e : qm.entries().values()) cues.put(e.key(), FoldYamlParser.parseCues(e.value()));
             }
         }
         return new WeaveRegistrySnapshot.StrandLibrary(
-                Collections.unmodifiableMap(conditions), Collections.unmodifiableMap(targets),
-                Collections.unmodifiableMap(effects), Collections.unmodifiableMap(cues));
+                Collections.unmodifiableMap(conditions), Map.of(), Map.of(), Collections.unmodifiableMap(cues));
     }
 }

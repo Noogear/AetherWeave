@@ -1,6 +1,7 @@
 package com.aether.weave.api.spi;
 
 import com.aether.action.meta.ParamSpec;
+import com.aether.registry.SchemaDescriptor;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.spi.StrandRuntime.CompileContext;
 import com.aether.weave.api.spi.StrandRuntime.CompiledEffect;
@@ -28,7 +29,7 @@ public record PrimitiveMetadata(
         String description,
         List<ParamSpec> params,
         @Nullable String shorthandParamKey
-) {
+) implements SchemaDescriptor.Described {
     public enum Category {
         TRIGGER, CONDITION, COST, MODIFIER, DELIVERY, TARGETER, EFFECT, CUE, MODULE
     }
@@ -73,6 +74,19 @@ public record PrimitiveMetadata(
     public static PrimitiveMetadata simple(Category cat, String id, String desc, boolean shorthand) {
         return shorthand ? of(cat, id, desc, "value", ParamKey.string("value", ""))
                 : of(cat, id, desc, null);
+    }
+
+    @Override
+    public SchemaDescriptor schema() {
+        var builder = SchemaDescriptor.builder(id)
+                .category(category.name().toLowerCase(Locale.ROOT))
+                .owner("aetherweave")
+                .summary(description)
+                .fields(params.stream().map(ParamSpec::toFieldDescriptor).toList());
+        if (shorthandParamKey != null) {
+            builder.meta("shorthandParamKey", shorthandParamKey);
+        }
+        return builder.build();
     }
 
     /**
@@ -140,5 +154,7 @@ public record PrimitiveMetadata(
 
         @Nullable MechanicModule findModule(WeaveKey id);
         Collection<MechanicModule> allModules();
+
+        default int unregisterOwner(String owner) { return 0; }
     }
 }

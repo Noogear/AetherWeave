@@ -26,14 +26,7 @@ public final class WeaveTrace {
         NO_ITEMS,
         NO_DIRECT_COST,
         DENY_ON_COOLDOWN,
-        DENY_INSUFFICIENT_RESOURCE;
-
-        public static Outcome fromCostFailure(CostTransaction.ReserveFailure.Reason reason) {
-            return switch (reason) {
-                case ON_COOLDOWN -> DENY_ON_COOLDOWN;
-                case INSUFFICIENT_RESOURCE -> DENY_INSUFFICIENT_RESOURCE;
-            };
-        }
+        DENY_INSUFFICIENT_RESOURCE
     }
 
     public enum CostStatus {

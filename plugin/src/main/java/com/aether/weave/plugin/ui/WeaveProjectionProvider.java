@@ -13,8 +13,9 @@ import com.aether.packet.advancement.ProjectionProvider;
 import com.aether.runtime.scheduler.AetherScheduler;
 import com.aether.text.placeholder.CompiledPlaceholderTemplate;
 import com.aether.weave.api.WeaveKey;
+import com.aether.weave.api.fold.AttachmentSpec;
+import com.aether.weave.api.fold.FoldModule;
 import com.aether.weave.api.model.DomainDefinitions.DisciplineDefinition;
-import com.aether.weave.api.model.SkillDefinition;
 import com.aether.weave.api.model.WeaveSpecs;
 import com.aether.weave.api.model.WeaveSpecs.MilestoneSpec;
 import com.aether.weave.api.profile.ProfileModels.DisciplineProgress;
@@ -157,13 +158,6 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
         return List.of(new ProjectedTab(ns, desired));
     }
 
-    public void clearPlayerOnline(Player player) {
-        if (!packetEventsEnabled) return;
-        WeaveRegistrySnapshot snapshot = snapshotSupplier.get();
-        String ns = snapshot != null ? snapshot.settings().advancementNamespace() : "aetherweave";
-        packetService.clearNamespace(player, ns);
-    }
-
     /** Drops server-side snapshot state for a disconnecting player without sending packets. */
     public void forgetPlayer(@Nullable UUID playerId) {
         if (!packetEventsEnabled || playerId == null) return;
@@ -175,23 +169,24 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
         skillSpecCache.invalidateAll();
     }
 
-    public void sendSkillToast(Player player, SkillDefinition skill, int newLevel) {
+    public void sendSkillToast(Player player, FoldModule skill, int newLevel) {
         if (!packetEventsEnabled) return;
         WeaveRegistrySnapshot snap = snapshotSupplier.get();
-        if (snap == null || !snap.settings().advancementsEnabled() || !skill.graph().advancement().showToast()) return;
+        AttachmentSpec.Skill sk = skill.asSkill();
+        if (snap == null || sk == null || !snap.settings().advancementsEnabled() || !sk.graph().advancement().showToast()) return;
         MessageBundle messages = messagesSupplier.get();
         Locale locale = messages.resolveLocale(player);
-        String name = WeaveTextHelper.resolveMarkup(messages, locale, skill.display().name());
+        String name = WeaveTextHelper.resolveMarkup(messages, locale, skill.baseDisplay().name());
         Component title = WeaveTextHelper.render(messages, locale,
-                rawOr(messages, locale, "advancement.toast-skill-title", "{name}").replace("{name}", name));
+                WeaveTextHelper.msg(messages, locale, "advancement.toast-skill-title", "{name}").replace("{name}", name));
         Component desc = WeaveTextHelper.render(messages, locale,
-                rawOr(messages, locale, "advancement.toast-skill-desc", "Lv.{level}/{max}")
+                WeaveTextHelper.msg(messages, locale, "advancement.toast-skill-desc", "Lv.{level}/{max}")
                         .replace("{level}", String.valueOf(newLevel))
-                        .replace("{max}", String.valueOf(skill.progression().maxLevel())));
+                        .replace("{max}", String.valueOf(skill.maxLevel())));
         AdvancementFrame frame = toPacketFrame(skill.effectiveFrame());
         String tid = snap.settings().advancementNamespace() + ":toast/s_" + toastSeq.incrementAndGet();
         packetService.sendToast(player, tid, title, desc,
-                WeaveTextHelper.buildPacketIcon(itemFactory, skill.display(), player, iconCache), frame);
+                WeaveTextHelper.buildPacketIcon(itemFactory, skill.baseDisplay(), player, iconCache), frame);
     }
 
     public void sendDisciplineLevelUpToast(Player player, DisciplineDefinition disc, int newLevel, int pointsGranted) {
@@ -202,9 +197,9 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
         Locale locale = messages.resolveLocale(player);
         String name = WeaveTextHelper.resolveMarkup(messages, locale, disc.display().name());
         Component title = WeaveTextHelper.render(messages, locale,
-                rawOr(messages, locale, "advancement.toast-levelup-title", "{name}").replace("{name}", name));
+                WeaveTextHelper.msg(messages, locale, "advancement.toast-levelup-title", "{name}").replace("{name}", name));
         Component desc = WeaveTextHelper.render(messages, locale,
-                rawOr(messages, locale, "advancement.toast-levelup-desc", "Lv.{level} (+{points})")
+                WeaveTextHelper.msg(messages, locale, "advancement.toast-levelup-desc", "Lv.{level} (+{points})")
                         .replace("{level}", String.valueOf(newLevel))
                         .replace("{points}", String.valueOf(pointsGranted)));
         String tid = snap.settings().advancementNamespace() + ":toast/d_" + toastSeq.incrementAndGet();
@@ -240,14 +235,14 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
         int pts = dp != null ? dp.spendablePoints() : 0;
         double xp = dp != null ? dp.xp() : 0.0;
         double req = LearningTransactionEngine.xpRequiredForLevel(disc.xpFormula(), lv);
-        String titleRaw = rawOr(messages, locale, "advancement.root-title", "{name} <gray>Lv.{level}</gray>")
+        String titleRaw = WeaveTextHelper.msg(messages, locale, "advancement.root-title", "{name} <gray>Lv.{level}</gray>")
                 .replace("{name}", WeaveTextHelper.resolveMarkup(messages, locale, disc.display().name()))
                 .replace("{level}", String.valueOf(lv));
         List<String> descLines = new ArrayList<>();
         for (String l : disc.display().effectiveLore(true)) {
             descLines.add(WeaveTextHelper.resolveMarkup(messages, locale, l));
         }
-        String rootSummary = rawOr(messages, locale, "advancement.root-summary",
+        String rootSummary = WeaveTextHelper.msg(messages, locale, "advancement.root-summary",
                 "<#38bdf8>XP</#38bdf8> <#f8fafc>{xp}/{req}</#f8fafc>  <#334155>·</#334155>  <#fbbf24>Pts</#fbbf24> <#f8fafc>{points}</#f8fafc>")
                 .replace("{xp}", WeaveTextHelper.fmt(xp))
                 .replace("{req}", WeaveTextHelper.fmt(req))
@@ -275,14 +270,15 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
             Player player,
             CompiledNode cn
     ) {
-        SkillDefinition skill = cn.skill();
+        FoldModule skill = cn.skill();
+        AttachmentSpec.Skill sk = skill.asSkill();
         int lv = profile.effectiveLevel(skill.id());
-        int max = skill.progression().maxLevel();
-        DisciplineProgress dp = profile.disciplines().get(skill.disciplineId());
+        int max = skill.maxLevel();
+        DisciplineProgress dp = sk != null ? profile.disciplines().get(sk.disciplineId()) : null;
         int discLv = dp != null ? dp.level() : 1;
         SkillProgress skillProgress = profile.skills().get(skill.id());
         boolean equipped = skillProgress == null || skillProgress.learnedLevel() <= 0 || skillProgress.equipped();
-        boolean hasHeadIcon = skill.display().head() != null && !skill.display().head().isBlank();
+        boolean hasHeadIcon = skill.baseDisplay().head() != null && !skill.baseDisplay().head().isBlank();
         SkillSpecKey key = null;
         if (!hasHeadIcon) {
             key = new SkillSpecKey(
@@ -295,12 +291,12 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
 
         boolean conflicting = SkillCardFormatter.isConflicting(profile, cn);
         boolean unlockable = lv == 0 && !conflicting && SkillCardFormatter.arePrereqsMet(profile, skill);
-        boolean hidden = skill.graph().advancement().hidden() && lv == 0 && !unlockable;
+        boolean hidden = sk != null && sk.graph().advancement().hidden() && lv == 0 && !unlockable;
         List<String> lines = SkillCardFormatter.formatAdvancementLines(snapshot, messages, locale, profile, cn);
 
-        String skillName = WeaveTextHelper.resolveMarkup(messages, locale, skill.display().name());
+        String skillName = WeaveTextHelper.resolveMarkup(messages, locale, skill.baseDisplay().name());
         String titleRaw = max > 1
-                ? rawOr(messages, locale, "advancement.skill-title-multi", "{name} <#94a3b8>({level}/{max})</#94a3b8>")
+                ? WeaveTextHelper.msg(messages, locale, "advancement.skill-title-multi", "{name} <#94a3b8>({level}/{max})</#94a3b8>")
                         .replace("{name}", skillName)
                         .replace("{level}", String.valueOf(lv))
                         .replace("{max}", String.valueOf(max))
@@ -310,10 +306,10 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
                 .parent(cn.primaryParentNodeId())
                 .title(WeaveTextHelper.renderForPlayer(messages, player, titleRaw))
                 .description(WeaveTextHelper.renderForPlayer(messages, player, descriptionRaw))
-                .icon(WeaveTextHelper.buildPacketIcon(itemFactory, skill.display(), player, iconCache))
+                .icon(WeaveTextHelper.buildPacketIcon(itemFactory, skill.baseDisplay(), player, iconCache))
                 .frame(toPacketFrame(skill.effectiveFrame()))
                 .position(cn.x(), cn.y())
-                .showToast(skill.graph().advancement().showToast())
+                .showToast(sk != null && sk.graph().advancement().showToast())
                 .hidden(hidden)
                 .progress(Math.min(lv, max), max)
                 .build();
@@ -325,20 +321,23 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
         return spec;
     }
 
-    private static int dependencyHash(PlayerWeaveView profile, CompiledNode cn, SkillDefinition skill) {
+    private static int dependencyHash(PlayerWeaveView profile, CompiledNode cn, FoldModule skill) {
+        AttachmentSpec.Skill sk = skill.asSkill();
         int h = 1;
-        for (WeaveKey pk : skill.graph().parents()) {
-            h = 31 * h + (profile.effectiveLevel(pk) > 0 ? 1 : 0);
+        if (sk != null) {
+            for (WeaveKey pk : sk.graph().parents()) {
+                h = 31 * h + (profile.effectiveLevel(pk) > 0 ? 1 : 0);
+            }
+            for (WeaveKey rk : sk.unlockGate().requiredSkills()) {
+                h = 31 * h + (profile.effectiveLevel(rk) > 0 ? 1 : 0);
+            }
+            for (var rd : sk.unlockGate().requiredDisciplines().entrySet()) {
+                DisciplineProgress rdp = profile.disciplines().get(rd.getKey());
+                h = 31 * h + ((rdp != null ? rdp.level() : 1) >= rd.getValue() ? 1 : 0);
+            }
         }
         for (WeaveKey ep : cn.extraParents()) {
             h = 31 * h + (profile.effectiveLevel(ep) > 0 ? 1 : 0);
-        }
-        for (WeaveKey rk : skill.unlockGate().requiredSkills()) {
-            h = 31 * h + (profile.effectiveLevel(rk) > 0 ? 1 : 0);
-        }
-        for (var rd : skill.unlockGate().requiredDisciplines().entrySet()) {
-            DisciplineProgress rdp = profile.disciplines().get(rd.getKey());
-            h = 31 * h + ((rdp != null ? rdp.level() : 1) >= rd.getValue() ? 1 : 0);
         }
         for (WeaveKey ck : cn.allConflicts()) {
             h = 31 * h + (profile.effectiveLevel(ck) > 0 ? 1 : 0);
@@ -353,7 +352,7 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
             Player player,
             CompiledNode cn
     ) {
-        SkillDefinition owner = cn.skill();
+        FoldModule owner = cn.skill();
         MilestoneSpec ms = cn.milestone();
         String key = owner.id().asString() + ":" + ms.id();
         MilestoneProgress mp = profile.milestones().get(key);
@@ -365,7 +364,7 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
         int targetSteps = ms.type() == MilestoneSpec.Kind.COUNTER ? Math.max(1, Math.min(20, (int) Math.ceil(Math.max(1.0, target)))) : 1;
         int doneSteps = done ? targetSteps : (target > 0.0 ? Math.max(0, Math.min(targetSteps, (int) Math.floor((curVal / target) * targetSteps))) : 0);
         String title = ms.title() != null ? ms.title() : ms.id();
-        String progressLine = rawOr(messages, locale, "advancement.milestone-progress", "<gray>{cur} / {target}</gray>")
+        String progressLine = WeaveTextHelper.msg(messages, locale, "advancement.milestone-progress", "<gray>{cur} / {target}</gray>")
                 .replace("{cur}", WeaveTextHelper.fmt(curVal))
                 .replace("{target}", WeaveTextHelper.fmt(ms.target()));
         String desc = (ms.description() != null ? ms.description() + "\n" : "") + progressLine;
@@ -373,7 +372,7 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
                 .parent(cn.primaryParentNodeId())
                 .title(WeaveTextHelper.render(messages, locale, title))
                 .description(WeaveTextHelper.render(messages, locale, desc))
-                .icon(WeaveTextHelper.buildPacketIcon(itemFactory, owner.display(), player, iconCache))
+                .icon(WeaveTextHelper.buildPacketIcon(itemFactory, owner.baseDisplay(), player, iconCache))
                 .frame(toPacketFrame(ms.frame()))
                 .position(cn.x(), cn.y())
                 .showToast(true)
@@ -405,17 +404,12 @@ public final class WeaveProjectionProvider implements ProjectionProvider, AutoCl
             MessageBundle messages = messagesSupplier.get();
             Locale locale = messages.resolveLocale(player);
             String dName = WeaveTextHelper.resolveMarkup(messages, locale, disc.display().name());
-            String raw = rawOr(messages, locale, "advancement.tab-hint", "{name} (/weave open {discipline})")
+            String raw = WeaveTextHelper.msg(messages, locale, "advancement.tab-hint", "{name} (/weave open {discipline})")
                     .replace("{discipline}", disc.id().key())
                     .replace("{name}", dName);
             hud.pushActionBar(player, "adv_tab_hint", HudCompositor.Priority.HINT,
                     WeaveTextHelper.render(messages, locale, raw), 4000L);
         }, null);
-    }
-
-    private static String rawOr(MessageBundle messages, Locale locale, String key, String fallback) {
-        String val = messages.raw(locale, key);
-        return val != null ? val : fallback;
     }
 
     @Override

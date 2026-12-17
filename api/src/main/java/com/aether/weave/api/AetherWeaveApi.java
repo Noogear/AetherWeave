@@ -1,8 +1,8 @@
 package com.aether.weave.api;
 
+import com.aether.weave.api.fold.FoldModule;
 import com.aether.weave.api.model.DomainDefinitions.DisciplineDefinition;
 import com.aether.weave.api.model.LoomModels.AbsorbOutcome;
-import com.aether.weave.api.model.SkillDefinition;
 import com.aether.weave.api.profile.ProfileModels.PlayerWeaveView;
 import com.aether.weave.api.profile.ProfileModels.TransactionResult;
 import com.aether.weave.api.spi.PrimitiveMetadata;
@@ -26,9 +26,15 @@ public interface AetherWeaveApi {
 
     Optional<DisciplineDefinition> discipline(WeaveKey id);
 
-    Collection<SkillDefinition> skills();
+    /** All compiled {@link FoldModule}s across all carriers (SKILL, RUNE, CONDUIT, ITEM, SET, STATUS, ENTITY, GLOBAL). */
+    Collection<FoldModule> modules();
 
-    Optional<SkillDefinition> skill(WeaveKey id);
+    Optional<FoldModule> module(WeaveKey id);
+
+    /** Convenience view of modules whose attachment is {@code SKILL}. */
+    Collection<FoldModule> skills();
+
+    Optional<FoldModule> skill(WeaveKey id);
 
     Optional<PlayerWeaveView> profile(UUID playerId);
 
@@ -44,7 +50,7 @@ public interface AetherWeaveApi {
 
     void grantDisciplineXp(UUID playerId, WeaveKey disciplineId, double amount, String reason);
 
-    default boolean unlockAugment(UUID playerId, WeaveKey augmentId, int tier) { return false; }
+    default boolean unlockRune(UUID playerId, WeaveKey runeId, int rank) { return false; }
 
     /** Directly casts a learned/woven skill for {@code player} (for CraftEngine weapons / external commands). */
     default boolean castSkill(Player player, WeaveKey skillId) { return false; }

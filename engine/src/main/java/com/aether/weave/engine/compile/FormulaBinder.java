@@ -51,19 +51,6 @@ public final class FormulaBinder {
         return UnitParser.rewriteNamedCall(out, CALL_PREF, "__pref_");
     }
 
-    public static String normalizeWeaveFormula(@Nullable String raw, boolean convertTimeToTicks) {
-        return UnitParser.normalizeFormula(raw, convertTimeToTicks, FormulaBinder::rewriteWeaveCalls);
-    }
-
-    public static boolean isSyntheticDynamicVar(String varName) {
-        return varName.startsWith("__stat_")
-                || varName.startsWith("__tstat_")
-                || varName.startsWith("__res_")
-                || varName.startsWith("__maxres_")
-                || varName.startsWith("__state_")
-                || varName.startsWith("__pref_");
-    }
-
     public static BoundNumber<VarScope> bindObject(
             @Nullable Object raw,
             double fallback,

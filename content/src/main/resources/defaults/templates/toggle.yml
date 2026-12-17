@@ -1,15 +1,35 @@
+# 开关态技能模板
 name: "<#fbbf24>{skill}</#fbbf24>"
 icon: BEACON
-lore: "持续激活光环，每秒消耗 <#38bdf8>{drain}</#38bdf8> 点魔力。"
+lore: "切换光环开关，开启期间每秒消耗魔力并获得增益。"
 tags: [skill.toggle]
-vars:
-  drain: "3"
-on-toggle:
-  gesture: shift-swap-hand
-  interval: 1s
-  on-start:
-    do: []
-  on-tick:
-    cost: { mana: drain, on-fail: stop-toggle }
-  on-stop:
-    do: []
+states:
+  active:
+    scope: PLAYER
+    kind: INT
+    default: 0
+    min: 0
+    max: 1
+rules:
+  - id: toggle_on
+    on: toggle:shift_swap_hand
+    when: ["state.active == 0"]
+    do:
+      - state.set: { key: active, value: 1 }
+      - shield: { target: self, amount: 4, duration: 10s }
+  - id: toggle_off
+    on: toggle:shift_swap_hand
+    when: ["state.active == 1"]
+    do:
+      - state.set: { key: active, value: 0 }
+  - id: active_aura
+    on: always
+    when: ["state.active == 1"]
+    do:
+      - aura.stat: { key: elemental_power, op: add, amount: 12 }
+  - id: drain_pulse
+    on: tick(1s)
+    when: ["state.active == 1"]
+    cost: { mana: "3", on-fail: stop-toggle }
+    do:
+      - heal: { target: self, amount: 0.5 }

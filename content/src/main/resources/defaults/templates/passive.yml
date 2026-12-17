@@ -1,10 +1,19 @@
+# 被动光环技能模板
 name: "<#4ade80>{skill}</#4ade80>"
 icon: BOOK
-lore: "提供 <#4ade80>+{bonus}</#4ade80> 额外生命上限。"
+lore: "常驻增强自身生命上限与环境光环。"
 max-level: 5
 tags: [skill.passive]
-vars:
-  bonus: { value: "2 * level", unit: "点" }
-on-passive:
-  do:
-    - attribute: { id: max_health, add: bonus }
+rules:
+  - id: hp_aura
+    on: always
+    do:
+      - aura.attribute: { key: max_health, op: add, amount: "2 * level" }
+      - view.append_lore: "<gray>常驻提供 <#4ade80>+{bonus}</#4ade80> 点最大生命</gray>"
+      - var.set: { name: bonus, expr: "2 * level" }
+  - id: water_regen
+    on: always
+    when: ["level >= 3", "in_water"]
+    locked-preview: "<dark_gray>🔒 Lv.3 解锁: 浸水时自动激活迅捷 I（响应式零轮询）</dark_gray>"
+    do:
+      - aura.potion: { key: speed, op: set, amount: 1 }

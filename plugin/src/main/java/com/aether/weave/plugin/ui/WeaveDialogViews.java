@@ -7,37 +7,30 @@ import com.aether.dialog.DialogSession;
 import com.aether.dialog.QuickDialogs;
 import com.aether.item.IconPrototypeCache;
 import com.aether.weave.api.WeaveKey;
-import com.aether.weave.api.model.BehaviorSpec;
-import com.aether.weave.api.model.DomainDefinitions.AugmentDefinition;
-import com.aether.weave.api.model.SkillDefinition;
-import com.aether.weave.api.model.TriggerSpec;
-import com.aether.weave.api.model.VarSpec;
-import com.aether.weave.api.model.WeaveSpecs.PreferenceOption;
-import com.aether.weave.api.model.WeaveSpecs.PreferenceSpec;
+import com.aether.weave.api.fold.*;
 import com.aether.weave.api.profile.ProfileModels.*;
-import com.aether.weave.engine.augment.AugmentCompiler;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
+import com.aether.weave.engine.fold.AetherFoldCompiler;
+import com.aether.weave.engine.fold.FoldCompileSupport;
+import com.aether.weave.engine.fold.LoomPatchBinder;
 import com.aether.weave.engine.graph.GraphCompiler.CompiledNode;
 import com.aether.weave.engine.graph.GraphCompiler.CompiledTree;
-import com.aether.weave.engine.runtime.CompiledPlayerWeave;
+import com.aether.weave.engine.loom.LoomGridCompiler;
 import com.aether.weave.engine.runtime.LearningTransactionEngine;
-import com.aether.weave.plugin.runtime.WeavePlayerManager;
+import com.aether.weave.plugin.player.PlayerSession;
+import com.aether.weave.plugin.player.PlayerSessionStore;
+import com.aether.weave.plugin.player.SkillTransactionService;
 import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
+import java.util.*;
 import java.util.function.Consumer;
 
-import static com.aether.weave.plugin.ui.AugmentSummaryFormatter.msg;
+import static com.aether.weave.plugin.ui.WeaveTextHelper.msg;
 
-/** Paper 26.3 native dialog views separated from {@link WeaveMenuAndDialogHost}: detail, preference, socket bench, and sandbox preview. */
+/** Paper native dialog views separated from {@link WeaveMenuAndDialogHost}. */
 final class WeaveDialogViews {
 
     interface HostCallbacks {
@@ -54,30 +47,30 @@ final class WeaveDialogViews {
             WeaveRegistrySnapshot snap,
             @Nullable CompiledTree tree,
             MessageBundle msgs,
-            WeavePlayerManager players,
-            WeavePlayerManager.Session session,
+            SkillTransactionService skillTx,
+            PlayerSession session,
             Player player,
-            SkillDefinition skill,
+            FoldModule skill,
             @Nullable IconPrototypeCache iconCache,
             HostCallbacks host
     ) {
+        AttachmentSpec.Skill sk = skill.asSkill();
+        if (sk == null) return;
         Locale loc = msgs.resolveLocale(player);
         PlayerWeaveView view = session.state().toView();
         SkillProgress sp = view.skills().get(skill.id());
         int lv = view.effectiveLevel(skill.id());
-        int max = skill.progression().maxLevel();
+        int max = skill.maxLevel();
         boolean learned = sp != null && sp.learnedLevel() > 0;
         boolean equipped = !learned || sp.equipped();
-        DisciplineProgress dp = view.disciplines().get(skill.disciplineId());
+        DisciplineProgress dp = view.disciplines().get(sk.disciplineId());
         int discLv = dp != null ? dp.level() : 1;
         int nextCost = lv < max ? LearningTransactionEngine.pointCostForLevel(skill, lv + 1) : 0;
         CompiledNode node = tree != null ? tree.skillNodes().get(skill.id()) : null;
 
         List<String> lines = new ArrayList<>();
         String header = SkillCardFormatter.typeBadge(msgs, loc, skill) + "  " + SkillCardFormatter.levelIndicator(lv, max);
-        if (node != null) {
-            header += "  " + SkillCardFormatter.statusPill(msgs, loc, view, node, skill, lv, max, equipped);
-        }
+        if (node != null) header += "  " + SkillCardFormatter.statusPill(msgs, loc, view, node, skill, lv, max, equipped);
         lines.add(header);
         String meta = SkillCardFormatter.buildMetaLine(snap, msgs, loc, skill, Math.max(1, lv), discLv, view.masterLevel());
         if (!meta.isEmpty()) lines.add(meta);
@@ -86,14 +79,11 @@ final class WeaveDialogViews {
 
         if (node != null) {
             List<String> reqs = SkillCardFormatter.formatRequirementsAndConflicts(snap, msgs, loc, view, node, skill, false);
-            if (!reqs.isEmpty()) {
-                lines.add("");
-                lines.addAll(reqs);
-            }
+            if (!reqs.isEmpty()) { lines.add(""); lines.addAll(reqs); }
         }
 
         int maxSockets = learned ? LearningTransactionEngine.maxSocketsFor(snap, session.state(), skill, sp.learnedLevel()) : 0;
-        List<AugmentDefinition> socketed = sp != null ? LearningTransactionEngine.resolveSocketedAugments(snap, sp.socketedAugments()) : List.of();
+        List<FoldModule> socketed = sp != null ? LearningTransactionEngine.resolveSocketedRunes(snap, sp.socketedAugments()) : List.of();
         double discountFactor = snap.runtimeRules().augmentPenaltyDiscount();
         if (maxSockets > 0 || !socketed.isEmpty()) {
             lines.add("");
@@ -103,11 +93,11 @@ final class WeaveDialogViews {
             if (socketed.isEmpty()) {
                 lines.add(msg(msgs, loc, "ui.dialog.sockets-empty", "<#64748b>  (Empty)</#64748b>"));
             } else {
-                for (AugmentDefinition ad : socketed) {
-                    lines.add("  <#38bdf8>✦</#38bdf8> " + WeaveTextHelper.resolveMarkup(msgs, loc, ad.display().name()));
+                for (FoldModule ad : socketed) {
+                    lines.add("  <#38bdf8>✦</#38bdf8> " + WeaveTextHelper.resolveMarkup(msgs, loc, ad.baseDisplay().name()));
                 }
-                String delta = AugmentSummaryFormatter.format(snap, msgs, loc,
-                        AugmentCompiler.summarize(socketed, players.hasAugmentDiscount(snap, session.state()), discountFactor));
+                String delta = WeaveTextHelper.formatAugmentSummary(snap, msgs, loc, socketed,
+                        skillTx.hasAugmentDiscount(snap, session.state()), discountFactor);
                 if (!delta.isEmpty()) {
                     lines.add(msg(msgs, loc, "ui.dialog.sockets-summary", "  <#94a3b8>Total Bonus:</#94a3b8> {summary}").replace("{summary}", delta));
                 }
@@ -116,10 +106,10 @@ final class WeaveDialogViews {
 
         Map<String, Object> vars = new LinkedHashMap<>();
         vars.put("skill_id", skill.id().asString());
-        vars.put("discipline_id", skill.disciplineId().asString());
-        vars.put("skill_name", WeaveTextHelper.resolveMarkup(msgs, loc, skill.display().name()));
+        vars.put("discipline_id", sk.disciplineId().asString());
+        vars.put("skill_name", WeaveTextHelper.resolveMarkup(msgs, loc, skill.baseDisplay().name()));
         vars.put("detail_text", String.join("\n", lines));
-        vars.put("item", WeaveTextHelper.buildBukkitIcon(skill.display(), player, iconCache));
+        vars.put("item", WeaveTextHelper.buildBukkitIcon(skill.baseDisplay(), player, iconCache));
         vars.put("can_upgrade", lv < max);
         vars.put("is_learned", learned);
         vars.put("has_prefs", learned);
@@ -129,15 +119,15 @@ final class WeaveDialogViews {
         vars.put("cost", nextCost);
         vars.put("equip_label", msg(msgs, loc, equipped ? "ui.dialog.unequip" : "ui.dialog.equip", equipped ? "Unequip" : "Equip"));
 
-        DialogSession ds = new DialogSession(vars, () -> host.openTree(player, skill.disciplineId()), null);
+        DialogSession ds = new DialogSession(vars, () -> host.openTree(player, sk.disciplineId()), null);
         dialogHost.open(player, "skill_detail", ds);
     }
 
     static void openPreferences(
             Plugin plugin,
             MessageBundle msgs,
-            WeavePlayerManager players,
-            SkillDefinition skill,
+            SkillTransactionService skillTx,
+            FoldModule skill,
             SkillProgress sp,
             Player player,
             HostCallbacks host
@@ -154,43 +144,45 @@ final class WeaveDialogViews {
                 curEnabled
         ));
 
-        for (PreferenceSpec ps : skill.preferences()) {
-            if (ps.visibleWhen() != null && ps.visibleWhen().startsWith("level>=")) {
+        for (StateDecl sd : skill.states()) {
+            StateDecl.UiSpec ui = sd.ui();
+            if (ui == null) continue;
+            if (ui.visibleWhen() != null && ui.visibleWhen().startsWith("level>=")) {
                 try {
-                    int req = Integer.parseInt(ps.visibleWhen().substring("level>=".length()).trim());
+                    int req = Integer.parseInt(ui.visibleWhen().substring("level>=".length()).trim());
                     if (lv < req) continue;
                 } catch (NumberFormatException ignored) {}
             }
-            Component label = WeaveTextHelper.renderForPlayer(msgs, player, ps.label());
-            Object cur = saved.containsKey(ps.key()) ? saved.get(ps.key()) : ps.defaultValue();
-            switch (ps.type()) {
+            Component label = WeaveTextHelper.renderForPlayer(msgs, player, ui.label());
+            Object cur = saved.containsKey(sd.key()) ? saved.get(sd.key()) : sd.defaultValue();
+            switch (ui.kind()) {
                 case TOGGLE -> fields.add(new DialogPresenter.BooleanField(
-                        ps.key(), label, cur instanceof Boolean bool ? bool : Boolean.parseBoolean(String.valueOf(cur))));
+                        sd.key(), label, cur instanceof Boolean bool ? bool : (cur instanceof Number n ? n.doubleValue() > 0 : Boolean.parseBoolean(String.valueOf(cur)))));
                 case SLIDER -> {
-                    float init = cur instanceof Number n ? n.floatValue() : (float) ps.min();
+                    float init = cur instanceof Number n ? n.floatValue() : (float) sd.defaultValue();
                     fields.add(new DialogPresenter.NumberRangeField(
-                            ps.key(), label, (float) ps.min(), (float) ps.max(), init, (float) ps.step()));
+                            sd.key(), label, (float) sd.min(), (float) sd.max(), init, (float) ui.step()));
                 }
                 case CHOICE -> {
                     List<DialogPresenter.SelectOption> opts = new ArrayList<>();
                     String curStr = String.valueOf(cur);
-                    for (PreferenceOption opt : ps.options()) {
+                    for (StateDecl.UiOption opt : ui.options()) {
                         if (lv < opt.minLevel()) continue;
                         opts.add(new DialogPresenter.SelectOption(
                                 opt.id(), WeaveTextHelper.renderForPlayer(msgs, player, opt.label()), opt.id().equals(curStr)));
                     }
-                    if (!opts.isEmpty()) fields.add(new DialogPresenter.SelectField(ps.key(), label, opts));
+                    if (!opts.isEmpty()) fields.add(new DialogPresenter.SelectField(sd.key(), label, opts));
                 }
             }
         }
 
         String titleTpl = msg(msgs, loc, "ui.dialog.pref-title", "{skill} <#94a3b8>· Preferences</#94a3b8>");
         Component title = WeaveTextHelper.renderForPlayer(msgs, player,
-                titleTpl.replace("{skill}", WeaveTextHelper.resolveMarkup(msgs, loc, skill.display().name())));
+                titleTpl.replace("{skill}", WeaveTextHelper.resolveMarkup(msgs, loc, skill.baseDisplay().name())));
         QuickDialogs.forPlayer(plugin, player, title)
                 .options(DialogPresenter.DialogOptions.DEFAULT.withOnCancel(() -> host.openDetail(player, skill.id())))
                 .form(fields, submitted -> {
-                    players.updatePreferences(player.getUniqueId(), skill.id(), submitted);
+                    skillTx.updatePreferences(player.getUniqueId(), skill.id(), submitted);
                     host.openDetail(player, skill.id());
                 });
     }
@@ -199,19 +191,19 @@ final class WeaveDialogViews {
             DeclarativeDialogHost dialogHost,
             WeaveRegistrySnapshot snap,
             MessageBundle msgs,
-            WeavePlayerManager players,
-            WeavePlayerManager.Session session,
-            SkillDefinition skill,
+            SkillTransactionService skillTx,
+            PlayerSession session,
+            FoldModule skill,
             SkillProgress sp,
             Player player,
             HostCallbacks host
     ) {
         Locale loc = msgs.resolveLocale(player);
         int maxSockets = LearningTransactionEngine.maxSocketsFor(snap, session.state(), skill, sp.learnedLevel());
-        boolean discount = players.hasAugmentDiscount(snap, session.state());
+        boolean discount = skillTx.hasAugmentDiscount(snap, session.state());
         double discountFactor = snap.runtimeRules().augmentPenaltyDiscount();
         int discountPct = Math.max(0, (int) Math.round((1.0 - discountFactor) * 100.0));
-        List<AugmentDefinition> socketed = LearningTransactionEngine.resolveSocketedAugments(snap, sp.socketedAugments());
+        List<FoldModule> socketed = LearningTransactionEngine.resolveSocketedRunes(snap, sp.socketedAugments());
 
         List<String> bodyLines = new ArrayList<>();
         String discountBadge = discount
@@ -222,16 +214,16 @@ final class WeaveDialogViews {
                 .replace("{used}", String.valueOf(socketed.size()))
                 .replace("{max}", String.valueOf(maxSockets)) + discountBadge);
         if (!socketed.isEmpty()) {
-            String summary = AugmentSummaryFormatter.format(snap, msgs, loc, AugmentCompiler.summarize(socketed, discount, discountFactor));
+            String summary = WeaveTextHelper.formatAugmentSummary(snap, msgs, loc, socketed, discount, discountFactor);
             if (!summary.isEmpty()) {
                 bodyLines.add(msg(msgs, loc, "ui.dialog.sockets-summary", "<#94a3b8>Total Bonus:</#94a3b8> {summary}").replace("{summary}", summary));
             }
         }
-        bodyLines.add(msg(msgs, loc, "ui.dialog.socket-hint", "<#64748b>Click to remove or socket an augment.</#64748b>"));
+        bodyLines.add(msg(msgs, loc, "ui.dialog.socket-hint", "<#64748b>Click to remove or socket a rune.</#64748b>"));
 
         Map<String, Object> vars = new LinkedHashMap<>();
         vars.put("skill_id", skill.id().asString());
-        vars.put("skill", WeaveTextHelper.resolveMarkup(msgs, loc, skill.display().name()));
+        vars.put("skill", WeaveTextHelper.resolveMarkup(msgs, loc, skill.baseDisplay().name()));
         vars.put("body_text", String.join("\n", bodyLines));
         dialogHost.open(player, "socket_bench", new DialogSession(vars, () -> host.openDetail(player, skill.id()), null));
     }
@@ -239,30 +231,30 @@ final class WeaveDialogViews {
     static List<Map<String, Object>> buildSocketBenchRows(
             WeaveRegistrySnapshot snap,
             MessageBundle msgs,
-            WeavePlayerManager players,
-            WeavePlayerManager.Session session,
-            SkillDefinition skill,
+            SkillTransactionService skillTx,
+            PlayerSession session,
+            FoldModule skill,
             SkillProgress sp,
             Player player
     ) {
         Locale loc = msgs.resolveLocale(player);
-        boolean discount = players.hasAugmentDiscount(snap, session.state());
+        boolean discount = skillTx.hasAugmentDiscount(snap, session.state());
         double discountFactor = snap.runtimeRules().augmentPenaltyDiscount();
         boolean adminBypass = player.hasPermission("aetherweave.admin");
-        List<AugmentDefinition> socketed = LearningTransactionEngine.resolveSocketedAugments(snap, sp.socketedAugments());
+        List<FoldModule> socketed = LearningTransactionEngine.resolveSocketedRunes(snap, sp.socketedAugments());
 
         List<Map<String, Object>> rows = new ArrayList<>();
-        for (AugmentDefinition ad : socketed) {
-            String name = WeaveTextHelper.resolveMarkup(msgs, loc, ad.display().name());
-            String d = AugmentSummaryFormatter.format(snap, msgs, loc, AugmentCompiler.summarize(List.of(ad), discount, discountFactor));
+        for (FoldModule ad : socketed) {
+            String name = WeaveTextHelper.resolveMarkup(msgs, loc, ad.baseDisplay().name());
+            String d = WeaveTextHelper.formatAugmentSummary(snap, msgs, loc, List.of(ad), discount, discountFactor);
             String label = msg(msgs, loc, "ui.dialog.socket-remove", "<#f87171>[- Remove]</#f87171>")
                     + " " + name + (d.isEmpty() ? "" : " <#94a3b8>(" + d + ")</#94a3b8>");
             rows.add(Map.of("id", "remove:" + ad.id().asString(), "label", label));
         }
-        List<AugmentDefinition> sortedAll = new ArrayList<>(snap.augments().values());
+        List<FoldModule> sortedAll = new ArrayList<>(snap.runes().values());
         sortedAll.sort(Comparator.comparing(a -> a.id().asString()));
-        for (AugmentDefinition cand : sortedAll) {
-            if (!AugmentCompiler.checkCompatible(skill, cand, socketed).compatible()) continue;
+        for (FoldModule cand : sortedAll) {
+            if (!LoomGridCompiler.checkCompatible(skill, cand, socketed).compatible()) continue;
             boolean unlocked = adminBypass || session.state().hasRune(cand.id());
             String badge;
             if (unlocked) {
@@ -273,8 +265,8 @@ final class WeaveDialogViews {
                         ? msg(msgs, loc, "ui.dialog.socket-locked", "<#64748b>[🔒 Locked]</#64748b>")
                         : "<#64748b>[🔒 " + reqHint + "]</#64748b>";
             }
-            String name = WeaveTextHelper.resolveMarkup(msgs, loc, cand.display().name());
-            String d = AugmentSummaryFormatter.format(snap, msgs, loc, AugmentCompiler.summarize(List.of(cand), discount, discountFactor));
+            String name = WeaveTextHelper.resolveMarkup(msgs, loc, cand.baseDisplay().name());
+            String d = WeaveTextHelper.formatAugmentSummary(snap, msgs, loc, List.of(cand), discount, discountFactor);
             rows.add(Map.of("id", "add:" + cand.id().asString(),
                     "label", badge + " " + name + (d.isEmpty() ? "" : " <#94a3b8>(" + d + ")</#94a3b8>")));
         }
@@ -285,47 +277,43 @@ final class WeaveDialogViews {
             DeclarativeDialogHost dialogHost,
             WeaveRegistrySnapshot snap,
             MessageBundle msgs,
-            WeavePlayerManager players,
+            PlayerSessionStore sessions,
+            SkillTransactionService skillTx,
             Player player,
-            SkillDefinition skill,
+            FoldModule skill,
             int level,
             List<WeaveKey> augmentIds,
             @Nullable Consumer<WeaveMenuAndDialogHost.PreviewCastRequest> castHandler
     ) {
-        int clampedLv = Math.max(1, Math.min(skill.progression().maxLevel(), level));
-        var s = players.session(player.getUniqueId());
+        int clampedLv = Math.max(1, Math.min(skill.maxLevel(), level));
+        var s = sessions.session(player.getUniqueId());
         int masterLv = s != null ? s.state().masterLevel() : 1;
-        DisciplineProgress dp = s != null ? s.state().disciplines().get(skill.disciplineId()) : null;
+        AttachmentSpec.Skill sk = skill.asSkill();
+        DisciplineProgress dp = (s != null && sk != null) ? s.state().disciplines().get(sk.disciplineId()) : null;
         int discLv = dp != null ? dp.level() : 1;
-        boolean discount = s != null && players.hasAugmentDiscount(snap, s.state());
+        boolean discount = s != null && skillTx.hasAugmentDiscount(snap, s.state());
 
-        List<AugmentDefinition> augs = new ArrayList<>();
+        List<FoldModule> augs = new ArrayList<>();
         for (WeaveKey ak : augmentIds) {
-            AugmentDefinition ad = snap.augment(ak);
+            FoldModule ad = snap.rune(ak);
             if (ad != null) augs.add(ad);
         }
 
         Locale loc = msgs.resolveLocale(player);
         List<String> lines = new ArrayList<>();
-        lines.add(SkillCardFormatter.typeBadge(msgs, loc, skill) + "  " + SkillCardFormatter.levelIndicator(clampedLv, skill.progression().maxLevel()));
+        lines.add(SkillCardFormatter.typeBadge(msgs, loc, skill) + "  " + SkillCardFormatter.levelIndicator(clampedLv, skill.maxLevel()));
         String meta = SkillCardFormatter.buildMetaLine(snap, msgs, loc, skill, clampedLv, discLv, masterLv);
         if (!meta.isEmpty()) lines.add(meta);
 
-        Map<String, Double> env = CompiledPlayerWeave.evaluateStaticVars(skill, clampedLv, 0, discLv, masterLv, discLv, 0);
-        if (!skill.vars().isEmpty()) {
-            List<String> varParts = new ArrayList<>();
-            for (VarSpec vs : skill.vars().values()) {
-                Double v = env.get(vs.name());
-                varParts.add("<#38bdf8>" + vs.name() + "</#38bdf8>=<#f8fafc>" + (v != null ? vs.format(v) : vs.expressionForLevel(clampedLv)) + "</#f8fafc>");
-            }
-            lines.add(msg(msgs, loc, "preview.vars-line", "<#94a3b8>Values:</#94a3b8> {vars}").replace("{vars}", String.join("  ", varParts)));
-        }
+        List<LoomPatchBinder.AppliedRune> applied = augs.stream().map(r -> new LoomPatchBinder.AppliedRune(r, 1, false)).toList();
+        var view = AetherFoldCompiler.evaluateModuleViewPreview(skill, clampedLv, discLv, masterLv, applied, FoldCompileSupport.HEADLESS);
+        for (String l : view.staticLore()) lines.add(WeaveTextHelper.resolveMarkup(msgs, loc, l));
+        for (String l : view.lockedPreviewLore()) lines.add(WeaveTextHelper.resolveMarkup(msgs, loc, l));
 
         if (!augs.isEmpty()) {
-            String names = String.join(", ", augs.stream().map(a -> WeaveTextHelper.resolveMarkup(msgs, loc, a.display().name())).toList());
-            lines.add(msg(msgs, loc, "preview.augments-line", "<#c084fc>Augments:</#c084fc> {augments}").replace("{augments}", names));
-            String delta = AugmentSummaryFormatter.format(snap, msgs, loc,
-                    AugmentCompiler.summarize(augs, discount, snap.runtimeRules().augmentPenaltyDiscount()));
+            String names = String.join(", ", augs.stream().map(a -> WeaveTextHelper.resolveMarkup(msgs, loc, a.baseDisplay().name())).toList());
+            lines.add(msg(msgs, loc, "preview.augments-line", "<#c084fc>Runes:</#c084fc> {augments}").replace("{augments}", names));
+            String delta = WeaveTextHelper.formatAugmentSummary(snap, msgs, loc, augs, discount, snap.runtimeRules().augmentPenaltyDiscount());
             if (!delta.isEmpty()) {
                 lines.add(msg(msgs, loc, "preview.summary-line", "<#94a3b8>Combined Effect:</#94a3b8> {summary}").replace("{summary}", delta));
             }
@@ -333,19 +321,18 @@ final class WeaveDialogViews {
 
         boolean hasCastable = false;
         String noneLabel = msg(msgs, loc, "preview.cost-none", "None");
-        for (BehaviorSpec raw : skill.behaviors()) {
-            if (!raw.activeAtLevel(clampedLv)) continue;
-            BehaviorSpec rewritten = augs.isEmpty() ? raw
-                    : AugmentCompiler.applyAll(raw, augs, discount, snap.runtimeRules().augmentPenaltyDiscount());
-            if (!(rewritten.trigger() instanceof TriggerSpec.PassiveState)) hasCastable = true;
-            String cd = rewritten.cooldown().durationFormula() != null ? rewritten.cooldown().durationFormula() : "0";
-            String cost = rewritten.cost().resources().isEmpty() ? noneLabel : rewritten.cost().resources().toString();
-            String trigLabel = msg(msgs, loc, "trigger." + rewritten.trigger().triggerKey(), rewritten.trigger().triggerKey());
+        for (FoldRule rule : skill.rules()) {
+            if (rule.trigger() instanceof FoldTrigger.ActiveInput || rule.trigger() instanceof FoldTrigger.Toggle || rule.trigger() instanceof FoldTrigger.Charge) {
+                hasCastable = true;
+            }
+            String cd = rule.gate().cooldown().durationFormula() != null ? rule.gate().cooldown().durationFormula() : "0";
+            String cost = rule.gate().cost().resources().isEmpty() ? noneLabel : rule.gate().cost().resources().toString();
+            String trigLabel = msg(msgs, loc, "trigger." + rule.trigger().triggerKey(), rule.trigger().triggerKey());
             lines.add("<#475569>•</#475569> <#fbbf24>" + trigLabel + "</#fbbf24> <#94a3b8>(cd=" + cd + ", cost=" + cost + ")</#94a3b8>");
         }
 
         Map<String, Object> vars = new LinkedHashMap<>();
-        vars.put("skill", WeaveTextHelper.resolveMarkup(msgs, loc, skill.display().name()));
+        vars.put("skill", WeaveTextHelper.resolveMarkup(msgs, loc, skill.baseDisplay().name()));
         vars.put("level", clampedLv);
         vars.put("body_text", String.join("\n", lines));
         vars.put("can_cast", hasCastable && castHandler != null);
@@ -353,15 +340,15 @@ final class WeaveDialogViews {
         dialogHost.open(player, "skill_preview", new DialogSession(vars, null, null));
     }
 
-    private static String formatAugmentUnlockHint(WeaveRegistrySnapshot snap, MessageBundle msgs, Locale loc, AugmentDefinition aug) {
-        var rule = aug.unlockRule();
+    private static String formatAugmentUnlockHint(WeaveRegistrySnapshot snap, MessageBundle msgs, Locale loc, FoldModule aug) {
+        AttachmentSpec.Rune rs = aug.asRune();
+        var rule = rs != null ? rs.unlockRule() : null;
         if (rule == null || !rule.isAutoUnlockable()) return "";
         if (rule.disciplineId() != null && rule.disciplineLevel() > 0) {
             var dd = snap.discipline(rule.disciplineId());
             String dn = dd != null ? WeaveTextHelper.resolveMarkup(msgs, loc, dd.display().name()) : rule.disciplineId().key();
             return msg(msgs, loc, "augment.req-discipline", "{name} Lv.{level}")
-                    .replace("{name}", dn)
-                    .replace("{level}", String.valueOf(rule.disciplineLevel()));
+                    .replace("{name}", dn).replace("{level}", String.valueOf(rule.disciplineLevel()));
         }
         if (rule.masterLevel() > 0) {
             return msg(msgs, loc, "augment.req-master", "Master Lv.{level}")

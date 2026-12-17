@@ -138,14 +138,15 @@ public final class LoomModels {
             };
         }
 
+        private static final Map<String, Direction> BY_NAME = Map.of(
+                "UP", UP, "NORTH", UP, "N", UP,
+                "DOWN", DOWN, "SOUTH", DOWN, "S", DOWN,
+                "LEFT", LEFT, "WEST", LEFT, "W", LEFT
+        );
+
         public static Direction parse(@Nullable String raw) {
             if (raw == null || raw.isBlank()) return RIGHT;
-            return switch (raw.trim().toUpperCase(Locale.ROOT)) {
-                case "UP", "NORTH", "N" -> UP;
-                case "DOWN", "SOUTH", "S" -> DOWN;
-                case "LEFT", "WEST", "W" -> LEFT;
-                default -> RIGHT;
-            };
+            return BY_NAME.getOrDefault(raw.trim().toUpperCase(Locale.ROOT), RIGHT);
         }
     }
 
@@ -249,16 +250,17 @@ public final class LoomModels {
             return out;
         }
 
+        private static final Map<String, RuneTopology> BY_NAME = Map.ofEntries(
+                Map.entry("DIAGONAL", DIAGONAL), Map.entry("X", DIAGONAL),
+                Map.entry("ROW", ROW), Map.entry("WEFT", ROW), Map.entry("HORIZONTAL", ROW),
+                Map.entry("COLUMN", COLUMN), Map.entry("COL", COLUMN), Map.entry("WARP", COLUMN), Map.entry("VERTICAL", COLUMN),
+                Map.entry("RADIAL", RADIAL), Map.entry("AURA", RADIAL), Map.entry("3X3", RADIAL), Map.entry("SQUARE", RADIAL),
+                Map.entry("LINE_2", LINE_2), Map.entry("LINE2", LINE_2), Map.entry("LONG_CROSS", LINE_2)
+        );
+
         public static RuneTopology parse(@Nullable String raw) {
             if (raw == null || raw.isBlank()) return CROSS;
-            return switch (raw.trim().toUpperCase(Locale.ROOT).replace('-', '_')) {
-                case "DIAGONAL", "X" -> DIAGONAL;
-                case "ROW", "WEFT", "HORIZONTAL" -> ROW;
-                case "COLUMN", "COL", "WARP", "VERTICAL" -> COLUMN;
-                case "RADIAL", "AURA", "3X3", "SQUARE" -> RADIAL;
-                case "LINE_2", "LINE2", "LONG_CROSS" -> LINE_2;
-                default -> CROSS;
-            };
+            return BY_NAME.getOrDefault(raw.trim().toUpperCase(Locale.ROOT).replace('-', '_'), CROSS);
         }
     }
 
@@ -294,15 +296,15 @@ public final class LoomModels {
             return copiesPerStep[currentRank];
         }
 
+        private static final Map<String, RuneRarity> BY_NAME = Map.of(
+                "UNCOMMON", UNCOMMON, "FINE", UNCOMMON,
+                "RARE", RARE, "EPIC", EPIC,
+                "MASTERWORK", MASTERWORK, "LEGENDARY", MASTERWORK, "MYTHIC", MASTERWORK
+        );
+
         public static RuneRarity parse(@Nullable String raw) {
             if (raw == null || raw.isBlank()) return COMMON;
-            return switch (raw.trim().toUpperCase(Locale.ROOT)) {
-                case "UNCOMMON", "FINE" -> UNCOMMON;
-                case "RARE" -> RARE;
-                case "EPIC" -> EPIC;
-                case "MASTERWORK", "LEGENDARY", "MYTHIC" -> MASTERWORK;
-                default -> COMMON;
-            };
+            return BY_NAME.getOrDefault(raw.trim().toUpperCase(Locale.ROOT), COMMON);
         }
     }
 
@@ -315,41 +317,17 @@ public final class LoomModels {
         ON_HARVEST,
         ON_CAST;
 
+        private static final Map<String, ConduitTrigger> BY_NAME = Map.ofEntries(
+                Map.entry("ON_CRIT", ON_CRIT), Map.entry("CRIT", ON_CRIT),
+                Map.entry("ON_KILL", ON_KILL), Map.entry("KILL", ON_KILL),
+                Map.entry("ON_BLOCK_BREAK", ON_BLOCK_BREAK), Map.entry("BLOCK_BREAK", ON_BLOCK_BREAK), Map.entry("MINE", ON_BLOCK_BREAK),
+                Map.entry("ON_HARVEST", ON_HARVEST), Map.entry("HARVEST", ON_HARVEST),
+                Map.entry("ON_CAST", ON_CAST), Map.entry("CAST", ON_CAST)
+        );
+
         public static ConduitTrigger parse(@Nullable String raw) {
             if (raw == null || raw.isBlank()) return ON_HIT;
-            return switch (raw.trim().toUpperCase(Locale.ROOT).replace('-', '_')) {
-                case "ON_CRIT", "CRIT" -> ON_CRIT;
-                case "ON_KILL", "KILL" -> ON_KILL;
-                case "ON_BLOCK_BREAK", "BLOCK_BREAK", "MINE" -> ON_BLOCK_BREAK;
-                case "ON_HARVEST", "HARVEST" -> ON_HARVEST;
-                case "ON_CAST", "CAST" -> ON_CAST;
-                default -> ON_HIT;
-            };
-        }
-    }
-
-    /** Data-driven Conduit Relay tile definition (connects upstream Form -> downstream Form). */
-    public record ConduitDefinition(
-            WeaveKey id,
-            DisplayMeta display,
-            ConduitTrigger trigger,
-            RuneRarity rarity,
-            int loadCost,
-            double powerScale,
-            double cooldownSeconds,
-            double procChance,
-            @Nullable String itemId,
-            DomainDefinitions.AugmentUnlockRule unlockRule,
-            @Nullable String sourcePath
-    ) {
-        public ConduitDefinition {
-            trigger = trigger != null ? trigger : ConduitTrigger.ON_HIT;
-            rarity = rarity != null ? rarity : RuneRarity.EPIC;
-            loadCost = Math.max(0, loadCost);
-            powerScale = Math.max(0.1, Math.min(2.0, powerScale <= 0.0 ? 0.65 : powerScale));
-            cooldownSeconds = Math.max(0.25, cooldownSeconds <= 0.0 ? 2.5 : cooldownSeconds);
-            procChance = Math.max(0.05, Math.min(1.0, procChance <= 0.0 ? 1.0 : procChance));
-            unlockRule = unlockRule != null ? unlockRule : DomainDefinitions.AugmentUnlockRule.MANUAL;
+            return BY_NAME.getOrDefault(raw.trim().toUpperCase(Locale.ROOT).replace('-', '_'), ON_HIT);
         }
     }
 

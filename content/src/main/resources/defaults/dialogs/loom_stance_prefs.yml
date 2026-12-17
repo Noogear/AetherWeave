@@ -1,4 +1,4 @@
-# 织机矩阵：施法姿态偏好设置（Paper 原生布尔开关表单）
+# 织机矩阵：施法姿态偏好设置
 title: '<lang:ui.dialog.stance-prefs-title>'
 options:
   columns: 1

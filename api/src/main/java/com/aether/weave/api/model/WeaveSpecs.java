@@ -9,7 +9,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Immutable sub-specifications grouped under a {@link SkillDefinition} and {@link BehaviorSpec}.
+ * Immutable sub-specifications shared by {@code FoldModule}, {@code AttachmentSpec}, and {@code GateSpec}.
  */
 public final class WeaveSpecs {
     private WeaveSpecs() {}
@@ -66,22 +66,6 @@ public final class WeaveSpecs {
                 case "title" -> TITLE;
                 default -> null;
             };
-        }
-    }
-
-    public record ProgressionSpec(
-            ProgressionMode mode,
-            int maxLevel,
-            boolean masteryEnabled,
-            @Nullable String masteryXpFormula,
-            @Nullable String socketsFormula,
-            int capacityCost,
-            @Nullable String capacityFormula
-    ) {
-        public ProgressionSpec {
-            mode = mode != null ? mode : ProgressionMode.FIXED;
-            maxLevel = Math.max(1, maxLevel);
-            capacityCost = Math.max(0, capacityCost);
         }
     }
 

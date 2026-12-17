@@ -1,15 +1,30 @@
+# 主动技能模板
 name: "<#38bdf8>{skill}</#38bdf8>"
 icon: BLAZE_POWDER
-lore: "向周围敌人释放能量脉冲，造成 <#f87171>{dmg}</#f87171> 点魔法伤害。"
+lore: "向周围敌人释放能量脉冲。"
 max-level: 5
 sockets: 1
 tags: [skill.active]
-vars:
-  dmg: { value: "6 + level * 2.5", unit: "点" }
-  cd: "max(3s, 8s - level * 0.8s)"
-on-shift-right-click:
-  cd: cd
-  cost: { mana: 15, refund-on-miss: true }
-  target: enemies in 5
-  do:
-    - damage: { amount: dmg, element: magic }
+rules:
+  - id: view_base
+    on: always
+    do:
+      - view.append_lore: "<gray>脉冲伤害: <#f87171>{dmg}</#f87171> 点魔法伤害（5 格）</gray>"
+      - var.set: { name: dmg, expr: "6 + level * 2.5" }
+  - id: pulse_cast
+    on: shift_right_click
+    cd: "max(3s, 8s - level * 0.8s)"
+    cost: { mana: 15, refund-on-miss: true }
+    do:
+      - damage:
+          target: { type: sphere, radius: 5, team: enemy, max: 10 }
+          amount: "6 + level * 2.5"
+          element: magic
+  - id: lv3_ignition
+    on: shift_right_click
+    when: ["level >= 3"]
+    locked-preview: "<dark_gray>🔒 Lv.3 解锁: 命中目标额外点燃 3 秒</dark_gray>"
+    do:
+      - ignite:
+          target: { type: sphere, radius: 5, team: enemy, max: 10 }
+          duration: 3s

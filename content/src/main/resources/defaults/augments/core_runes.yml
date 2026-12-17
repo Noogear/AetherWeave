@@ -1,5 +1,5 @@
-# 24 枚核心空间织机符文（涵盖全部 6 种导通拓扑与多渠道获取，可右键叠加升阶至 Lv.5）
-augments:
+# 核心空间织机符文
+runes:
   # ---- 1. 投射与目标改写 (6) ----
   chain_conduit:
     name: "<aqua>连锁传导符文</aqua>"
@@ -12,8 +12,12 @@ augments:
     unlock: { discipline: conduit, level: 8 }
     compatible-tags: [skill.active]
     unique-group: chain
-    chain-entities: 2
-    cost-multiplier: 1.25
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.chain_entities: 2
+          - patch.cost_mult: 1.25
 
   multi_split:
     name: "<gold>多重分裂符文</gold>"
@@ -26,9 +30,13 @@ augments:
     unlock: { discipline: kinetic, level: 8 }
     compatible-tags: [delivery.projectile]
     unique-group: split
-    split-projectile: 2
-    damage-multiplier: 0.80
-    cost-multiplier: 1.20
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.split_projectile: 2
+          - patch.damage_mult: 0.80
+          - patch.cost_mult: 1.20
 
   pierce_amp:
     name: "<white>穿透增幅符文</white>"
@@ -41,8 +49,12 @@ augments:
     unlock: { discipline: kinetic, level: 4 }
     compatible-tags: [delivery.projectile]
     unique-group: pierce
-    pierce: 2
-    cost-multiplier: 1.12
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.pierce: 2
+          - patch.cost_mult: 1.12
 
   area_expand:
     name: "<yellow>范围扩张符文</yellow>"
@@ -55,9 +67,13 @@ augments:
     unlock: { master-level: 4 }
     compatible-tags: [skill.active]
     unique-group: area_shape
-    expand-aoe: true
-    radius-multiplier: 1.35
-    cost-multiplier: 1.18
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.expand_aoe: true
+          - patch.radius_mult: 1.35
+          - patch.cost_mult: 1.18
 
   focused_core:
     name: "<red>聚能收缩符文</red>"
@@ -70,8 +86,12 @@ augments:
     unlock: { master-level: 6 }
     compatible-tags: [skill.active]
     unique-group: area_shape
-    radius-multiplier: 0.75
-    damage-multiplier: 1.35
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.radius_mult: 0.75
+          - patch.damage_mult: 1.35
 
   homing_guide:
     name: "<light_purple>追踪引导符文</light_purple>"
@@ -84,8 +104,12 @@ augments:
     unlock: { discipline: conduit, level: 6 }
     compatible-tags: [delivery.projectile]
     unique-group: homing
-    homing: true
-    cooldown-multiplier: 1.12
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.homing: true
+          - patch.cooldown_mult: 1.12
 
   # ---- 2. 数值与节奏 (6) ----
   power_surge:
@@ -99,8 +123,12 @@ augments:
     unlock: default
     compatible-tags: [skill.active]
     unique-group: power_scale
-    damage-multiplier: 1.25
-    cost-multiplier: 1.20
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.damage_mult: 1.25
+          - patch.cost_mult: 1.20
 
   quicken_weave:
     name: "<aqua>极速织法符文</aqua>"
@@ -113,7 +141,11 @@ augments:
     unlock: default
     compatible-tags: [skill.active]
     unique-group: cd_mod
-    cooldown-multiplier: 0.80
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.cooldown_mult: 0.80
 
   mana_thrift:
     name: "<blue>节能编织符文</blue>"
@@ -126,7 +158,11 @@ augments:
     unlock: default
     compatible-tags: [skill.active]
     unique-group: cost_mod
-    cost-multiplier: 0.75
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.cost_mult: 0.75
 
   extra_charge:
     name: "<gold>额外充能符文</gold>"
@@ -139,8 +175,12 @@ augments:
     unlock: { discipline: chronos, level: 8 }
     compatible-tags: [skill.active]
     unique-group: charges
-    charge-bonus: 1
-    cooldown-multiplier: 1.12
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.charge_bonus: 1
+          - patch.cooldown_mult: 1.12
 
   lingering_seal:
     name: "<green>延绵之印符文</green>"
@@ -152,8 +192,12 @@ augments:
     lore: "法阵与持续时间 <green>+40%</green>，消耗 <red>+15%</red>"
     unlock: { discipline: chronos, level: 4 }
     compatible-tags: [skill.active]
-    duration-multiplier: 1.40
-    cost-multiplier: 1.15
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.duration_mult: 1.40
+          - patch.cost_mult: 1.15
 
   echo_recast:
     name: "<dark_purple>回响连发符文</dark_purple>"
@@ -166,9 +210,12 @@ augments:
     unlock: { discipline: chronos, level: 12 }
     compatible-tags: [skill.active]
     unique-group: echo
-    echo-delay: 6t
-    echo-power: 0.45
-    cost-multiplier: 1.40
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.echo_recast: { delay: 6t, power: 0.45 }
+          - patch.cost_mult: 1.40
 
   # ---- 3. 元素转化 (6) ----
   convert_fire:
@@ -182,10 +229,13 @@ augments:
     unlock: { discipline: conduit, level: 4 }
     compatible-tags: [skill.active]
     unique-group: element_convert
-    convert-damage-type: fire
-    damage-multiplier: 1.10
-    append-effects:
-      - ignite: 3s
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.convert_damage_type: { element: fire, ratio: 1.0 }
+          - patch.damage_mult: 1.10
+          - ignite: { target: victim, duration: 3s }
 
   convert_frost:
     name: "<aqua>霜寒转化符文</aqua>"
@@ -198,10 +248,13 @@ augments:
     unlock: { discipline: conduit, level: 4 }
     compatible-tags: [skill.active]
     unique-group: element_convert
-    convert-damage-type: frost
-    append-effects:
-      - potion: "slowness 1 3s"
-      - tag: "+state.marked.frostbite 5s"
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.convert_damage_type: { element: frost, ratio: 1.0 }
+          - potion: { target: victim, type: slowness, amp: 1, duration: 3s }
+          - tag: { target: victim, tag: state.marked.frostbite, duration: 5s }
 
   convert_lightning:
     name: "<yellow>雷霆转化符文</yellow>"
@@ -214,10 +267,13 @@ augments:
     unlock: { discipline: conduit, level: 6 }
     compatible-tags: [skill.active]
     unique-group: element_convert
-    convert-damage-type: lightning
-    damage-multiplier: 1.12
-    append-effects:
-      - lightning: { cosmetic: true }
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.convert_damage_type: { element: lightning, ratio: 1.0 }
+          - patch.damage_mult: 1.12
+          - lightning: { target: victim, cosmetic: true }
 
   convert_poison:
     name: "<dark_green>剧毒转化符文</dark_green>"
@@ -230,9 +286,12 @@ augments:
     unlock: { discipline: sanguine, level: 5 }
     compatible-tags: [skill.active]
     unique-group: element_convert
-    convert-damage-type: poison
-    append-effects:
-      - potion: "poison 1 3s"
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.convert_damage_type: { element: poison, ratio: 1.0 }
+          - potion: { target: victim, type: poison, amp: 1, duration: 3s }
 
   convert_void:
     name: "<dark_purple>虚空转化符文</dark_purple>"
@@ -245,8 +304,12 @@ augments:
     unlock: { discipline: chronos, level: 10 }
     compatible-tags: [skill.active]
     unique-group: element_convert
-    convert-damage-type: void
-    cost-multiplier: 1.15
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.convert_damage_type: { element: void, ratio: 1.0 }
+          - patch.cost_mult: 1.15
 
   convert_true:
     name: "<red>真实穿透符文</red>"
@@ -259,9 +322,12 @@ augments:
     unlock: { master-level: 15 }
     compatible-tags: [skill.active]
     unique-group: element_convert
-    convert-damage-type: true
-    convert-ratio: 0.60
-    cost-multiplier: 1.30
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.convert_damage_type: { element: true, ratio: 0.60 }
+          - patch.cost_mult: 1.30
 
   # ---- 4. 附加特效与战术辅助 (6) ----
   siphon_touch:
@@ -274,9 +340,11 @@ augments:
     lore: "技能命中时为自身回复 <green>2 点</green>生命"
     unlock: { discipline: sanguine, level: 4 }
     compatible-tags: [skill.active]
-    append-effects:
-      - to: self
-        run: [{ heal: 2 }]
+    rules:
+      - id: patch
+        on: always
+        do:
+          - heal: { target: self, amount: 2 }
 
   ward_weaver:
     name: "<gold>织盾秘印符文</gold>"
@@ -288,9 +356,11 @@ augments:
     lore: "施放技能时为自身附加 <gold>2.5 点</gold>吸收护盾"
     unlock: { discipline: arcanum, level: 3 }
     compatible-tags: [skill.active]
-    append-effects:
-      - to: self
-        run: [{ shield: 2.5 }]
+    rules:
+      - id: patch
+        on: always
+        do:
+          - shield: { target: self, amount: 2.5, duration: 8s }
 
   frostbite_ink:
     name: "<aqua>寒霜印墨符文</aqua>"
@@ -302,9 +372,12 @@ augments:
     lore: "命中附带 3 秒减速与<aqua>霜寒标记</aqua>，配合火环可触发霜火爆破"
     unlock: { discipline: verdant, level: 4 }
     compatible-tags: [skill.active]
-    append-effects:
-      - potion: "slowness 1 3s"
-      - tag: "+state.marked.frostbite 5s"
+    rules:
+      - id: patch
+        on: always
+        do:
+          - potion: { target: victim, type: slowness, amp: 1, duration: 3s }
+          - tag: { target: victim, tag: state.marked.frostbite, duration: 5s }
 
   ember_brand:
     name: "<gold>余烬烙印符文</gold>"
@@ -316,9 +389,12 @@ augments:
     lore: "命中附带 4 秒燃烧并降低目标防御"
     unlock: { discipline: kinetic, level: 5 }
     compatible-tags: [skill.active]
-    append-effects:
-      - ignite: 4s
-      - potion: "weakness 1 3s"
+    rules:
+      - id: patch
+        on: always
+        do:
+          - ignite: { target: victim, duration: 4s }
+          - potion: { target: victim, type: weakness, amp: 1, duration: 3s }
 
   gravity_well:
     name: "<dark_purple>引力坍缩符文</dark_purple>"
@@ -330,9 +406,12 @@ augments:
     lore: "将命中的敌人拉向中心并施加短时重度减速"
     unlock: { discipline: architect, level: 6 }
     compatible-tags: [skill.active]
-    append-effects:
-      - pull: 0.55
-      - potion: "slowness 2 2s"
+    rules:
+      - id: patch
+        on: always
+        do:
+          - pull: { target: victim, power: 0.55 }
+          - potion: { target: victim, type: slowness, amp: 2, duration: 2s }
 
   cherry_trail:
     name: "<#f9a8d4>落樱织迹符文</#f9a8d4>"
@@ -344,8 +423,10 @@ augments:
     lore: "零负载！为周围全部相邻技能增添樱花瓣粒子与短暂迅捷（新手纪念符文）"
     unlock: default
     compatible-tags: [skill.active]
-    append-effects:
-      - to: self
-        run: [{ potion: "speed 1 2s" }]
-    vfx-append:
-      - particle: { shape: ring, type: CHERRY_LEAVES, radius: 1.8, points: 14 }
+    rules:
+      - id: patch
+        on: always
+        do:
+          - potion: { target: self, type: speed, amp: 1, duration: 2s }
+        vfx:
+          - particle: { shape: ring, type: CHERRY_LEAVES, radius: 1.8, points: 14 }

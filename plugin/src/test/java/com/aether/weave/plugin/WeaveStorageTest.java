@@ -9,22 +9,26 @@ import com.aether.gui.menu.MenuDirectoryLoader;
 import com.aether.gui.menu.MenuRegistry;
 import com.aether.trigger.filter.PressureDecayTracker;
 import com.aether.weave.api.WeaveKey;
-import com.aether.weave.api.model.BehaviorSpec;
-import com.aether.weave.api.model.TriggerSpec;
-import com.aether.weave.api.model.WeaveSpecs.EffectNode;
+import com.aether.weave.api.fold.FoldModule;
+import com.aether.weave.api.fold.FoldRule;
+import com.aether.weave.api.fold.MutationNode;
+import com.aether.weave.api.fold.registry.FoldRegistry;
 import com.aether.weave.api.profile.ProfileModels.*;
 import com.aether.weave.api.spi.PrimitiveMetadata;
 import com.aether.weave.content.BuiltinContentPack;
-import com.aether.weave.engine.augment.AugmentCompiler;
 import com.aether.weave.engine.compile.WeaveCompiler;
+import com.aether.weave.engine.fold.AetherFoldCompiler;
+import com.aether.weave.engine.fold.LoomPatchBinder;
 import com.aether.weave.engine.graph.GraphCompiler;
 import com.aether.weave.engine.registry.DefaultStrandRegistry;
+import com.aether.weave.engine.runtime.LearningTransactionEngine;
 import com.aether.weave.engine.runtime.ProfileState;
 import com.aether.weave.engine.trace.WeaveTrace;
-import com.aether.weave.plugin.runtime.HostWeaveServices;
-import com.aether.weave.plugin.runtime.PipelineRunner;
-import com.aether.weave.plugin.runtime.PluginCompileSupport;
-import com.aether.weave.plugin.runtime.primitives.BuiltinPrimitives;
+import com.aether.weave.plugin.content.FoldRegistryBootstrap;
+import com.aether.weave.plugin.fold.AnchorRuntime;
+import com.aether.weave.plugin.fold.FoldRuntime;
+import com.aether.weave.plugin.fold.PaperFoldCompileSupport;
+import com.aether.weave.plugin.fold.SpiWeaveServicesAdapter;
 import com.aether.protection.sandbox.TempBlockService;
 import com.aether.runtime.PlayerSessionFence;
 import com.aether.weave.plugin.storage.WeaveStorage;
@@ -60,25 +64,25 @@ class WeaveStorageTest {
         }
 
         DefaultStrandRegistry registry = new DefaultStrandRegistry();
-        pack.registerPrimitives(registry);
-        BuiltinPrimitives.registerAll(registry);
-        var result = new WeaveCompiler(registry).compile(dir);
+        FoldRegistry foldRegistry = new FoldRegistry();
+        FoldRegistryBootstrap.registerPaperDefaults(foldRegistry, registry, pack);
+        var result = new WeaveCompiler(registry, foldRegistry).compile(dir);
         assertTrue(result.isSuccess(), () -> result.diagnostics().formatAll());
         assertFalse(result.diagnostics().hasWarnings(), () -> "Unexpected warnings:\n" + result.diagnostics().formatAll());
 
         var snap = result.snapshot();
         assertEquals(8, snap.disciplines().size(), "Expected codex + 7 Aether Loom Aspects");
         assertEquals(64, snap.skills().size(), "Expected 49 core Forms (7 per Aspect) + 15 Cross-Aspect Resonances");
-        assertEquals(36, snap.augments().size(), "Expected 24 core + 12 high-tier spatial Loom Runes");
+        assertEquals(36, snap.runes().size(), "Expected 24 core + 12 high-tier spatial Loom Runes");
         assertEquals(5, snap.conduits().size(), "Expected 5 directed Conduit Relays");
+        assertTrue(snap.passiveCarrierModules().size() >= 1, "Expected non-skill carrier showcase modules");
         assertEquals(15, snap.recipes().size(), "Expected 15 Loom Forge recipes");
         assertEquals(6, snap.lootPools().size(), "Expected 6 loot pools");
         assertEquals(8, snap.damageTypes().size(), "Expected 8 damage types in stats.yml");
-        assertEquals("wither", snap.runtimeRules().statusAliases().get("bleed"));
         assertTrue(snap.runtimeRules().blockCycles().containsKey("copper_oxidation"));
         assertTrue(snap.runtimeRules().blockCycles().containsKey("cut_copper_oxidation"));
 
-        PluginCompileSupport support = new PluginCompileSupport(snap.runtimeRules());
+        PaperFoldCompileSupport support = new PaperFoldCompileSupport(snap, registry, foldRegistry, null, null, null);
         assertEquals(Material.EXPOSED_COPPER, support.blockCycle("copper_oxidation").get(Material.COPPER_BLOCK));
         assertEquals(Material.COPPER_BLOCK, support.blockCycle("copper_oxidation").get(Material.OXIDIZED_COPPER));
         assertTrue(support.blockMatcher("#ores").test(Material.DIAMOND_ORE));
@@ -87,15 +91,18 @@ class WeaveStorageTest {
         assertTrue(support.blockMatcher("#quarry_stone").test(Material.COBBLESTONE));
         assertTrue(support.blockMatcher("#nether").test(Material.NETHERRACK));
 
-        // Verify every single non-passive effect referenced across all 64 bundled skills has a registered compiler
-        for (var skill : snap.skills().values()) {
-            for (BehaviorSpec b : skill.behaviors()) {
-                if (b.trigger() instanceof TriggerSpec.PassiveState) continue;
-                assertEffectsRegistered(registry, skill.id() + "#" + b.id(), b.effects());
-                assertEffectsRegistered(registry, skill.id() + "#" + b.id() + ".on-start", b.onStart());
-                assertEffectsRegistered(registry, skill.id() + "#" + b.id() + ".on-tick", b.onTick());
-                assertEffectsRegistered(registry, skill.id() + "#" + b.id() + ".on-stop", b.onStop());
-                assertEffectsRegistered(registry, skill.id() + "#" + b.id() + ".on-cancel", b.onCancel());
+        // Verify every AtomicEffect and AtomicModule referenced across all modules resolves cleanly
+        for (FoldModule mod : snap.modules().values()) {
+            for (FoldRule r : mod.rules()) {
+                for (MutationNode m : r.mutations()) {
+                    if (m instanceof MutationNode.AtomicEffect ae) {
+                        assertNotNull(registry.effectCompiler(ae.effectId()),
+                                "Missing executable EffectCompiler for '" + ae.effectId() + "' in " + mod.id() + "#" + r.id());
+                    } else if (m instanceof MutationNode.AtomicModule am) {
+                        assertNotNull(registry.findModule(am.moduleId()),
+                                "Missing MechanicModule '" + am.moduleId() + "' in " + mod.id() + "#" + r.id());
+                    }
+                }
             }
         }
 
@@ -117,81 +124,77 @@ class WeaveStorageTest {
                 .collect(java.util.stream.Collectors.toSet());
         assertEquals(7, sourceDiscs.size(), "All 7 gameplay Aspects must define XP sources");
 
-        // Verify v2 clean trigger hygiene: ZERO high-frequency redstone hooks and ZERO Q-key hijacks
-        assertFalse(snap.usesTrigger("redstone_change"), "High-frequency redstone triggers must not exist in v2 pack");
-        assertFalse(snap.usesTrigger("drop_key"), "Drop-key (Q) hijacks must not exist in v2 pack");
-        assertTrue(snap.usesTrigger("slot_cast"), "Expected Stance on-slot-cast active forms");
-        assertTrue(snap.usesTrigger("midair_jump"), "Expected kinetic:wind_step midair_jump trigger");
-        assertTrue(snap.usesTrigger("exp_change"), "Expected arcanum:omni_mending exp_change trigger");
+        // Verify clean trigger hygiene
+        assertFalse(snap.activeTriggerKeys().contains("redstone_change"), "High-frequency redstone triggers must not exist");
+        assertFalse(snap.activeTriggerKeys().contains("drop_key"), "Drop-key (Q) hijacks must not exist");
+        assertTrue(snap.activeTriggerKeys().contains("slot_cast"), "Expected Stance slot_cast active forms");
+        assertTrue(snap.activeTriggerKeys().contains("midair_jump"), "Expected kinetic:wind_step midair_jump trigger");
+        assertTrue(snap.activeTriggerKeys().contains("exp_change"), "Expected arcanum:omni_mending exp_change trigger");
         assertTrue(snap.usesNegateFall(), "Expected kinetic/architect negate_fall snapshot gate");
         assertTrue(snap.hasManagedBlocks(), "Expected architect:elevator managed-block snapshot gate");
 
-        // Verify key v2 mechanics compiled cleanly
+        // Verify key mechanics compiled cleanly
         var lastRites = snap.skill(WeaveKey.of("sanguine", "last_rites"));
         assertNotNull(lastRites);
-        assertTrue(lastRites.behaviors().getFirst().modifiers().stream()
-                        .anyMatch(m -> "prevent_death".equals(m.field().replace('-', '_')) && registry.modifierHandler(m.field()) != null),
+        assertTrue(lastRites.rules().stream().flatMap(r -> r.mutations().stream())
+                        .anyMatch(m -> m instanceof MutationNode.EventModifier em
+                                && "prevent_death".equals(em.field()) && foldRegistry.eventModifier(em.field()) != null),
                 "Expected sanguine:last_rites prevent-death modifier");
         var bloodPact = snap.skill(WeaveKey.of("sanguine", "blood_pact"));
         assertNotNull(bloodPact);
-        assertEquals("3", bloodPact.behaviors().getFirst().cost().healthFormula());
-        for (var skill : snap.skills().values()) {
-            for (BehaviorSpec b : skill.behaviors()) {
-                assertNoBrokenInlineTargetActions(skill.id() + "#" + b.id(), b.effects());
-            }
-        }
+        assertTrue(bloodPact.rules().stream().anyMatch(r -> "3".equals(r.gate().cost().healthFormula())));
 
-        // Verify every bundled discipline, skill, augment, conduit, and recipe ingredient resolves cleanly
+        // Verify every bundled discipline, skill, rune, conduit, and recipe ingredient resolves cleanly
         for (var disc : snap.disciplines().values()) {
             assertValidMaterial(disc.id().asString(), disc.display().icon());
         }
         for (var skill : snap.skills().values()) {
-            assertValidMaterial(skill.id().asString(), skill.display().icon());
+            assertValidMaterial(skill.id().asString(), skill.baseDisplay().icon());
         }
-        for (var aug : snap.augments().values()) {
-            assertValidMaterial(aug.id().asString(), aug.display().icon());
+        for (var aug : snap.runes().values()) {
+            assertValidMaterial(aug.id().asString(), aug.baseDisplay().icon());
         }
         for (var con : snap.conduits().values()) {
-            assertValidMaterial(con.id().asString(), con.display().icon());
+            assertValidMaterial(con.id().asString(), con.baseDisplay().icon());
         }
         Set<WeaveKey> forgeResults = new java.util.HashSet<>();
         for (var rec : snap.recipes().values()) {
             forgeResults.add(rec.resultId());
-            assertTrue(snap.augment(rec.resultId()) != null || snap.conduit(rec.resultId()) != null,
+            assertTrue(snap.rune(rec.resultId()) != null || snap.conduit(rec.resultId()) != null,
                     "Forge recipe " + rec.id() + " points to missing tile " + rec.resultId());
             for (String ing : rec.ingredients().keySet()) {
                 assertValidMaterial("recipe:" + rec.id() + ":" + ing, ing);
             }
         }
 
-        // Verify unique discipline display order, attainable Runes/Conduits (auto-unlock OR Forge recipe), and non-dead sockets
+        // Verify unique discipline display order, attainable Runes/Conduits, and non-dead sockets
         Set<Integer> discOrders = new java.util.HashSet<>();
         for (var disc : snap.disciplines().values()) {
             assertTrue(discOrders.add(disc.order()), "Duplicate discipline order " + disc.order() + " on " + disc.id());
         }
-        for (var aug : snap.augments().values()) {
-            var u = aug.unlockRule();
-            assertNotNull(u, "Null unlock rule on augment " + aug.id());
+        for (var aug : snap.runes().values()) {
+            var u = aug.asRune().unlockRule();
+            assertNotNull(u, "Null unlock rule on rune " + aug.id());
             assertTrue(u.isAutoUnlockable() || forgeResults.contains(aug.id()),
                     "Rune " + aug.id() + " has neither an auto-unlock nor a Loom Forge recipe");
         }
         for (var con : snap.conduits().values()) {
-            var u = con.unlockRule();
+            var u = con.asConduit().unlockRule();
             assertNotNull(u, "Null unlock rule on conduit " + con.id());
             assertTrue(u.isAutoUnlockable() || forgeResults.contains(con.id()),
                     "Conduit " + con.id() + " has neither an auto-unlock nor a Loom Forge recipe");
         }
         for (var skill : snap.skills().values()) {
-            String sf = skill.progression().socketsFormula();
+            String sf = skill.asSkill().socketsFormula();
             boolean hasSocket = sf != null && !sf.isBlank() && !"0".equals(sf.trim());
             if (hasSocket) {
-                boolean anyMatch = snap.augments().values().stream().anyMatch(aug ->
-                        AugmentCompiler.checkCompatible(skill, aug, List.of()).compatible());
-                assertTrue(anyMatch, "Dead socket on skill " + skill.id() + " (tags=" + skill.tags() + ")");
+                boolean anyMatch = snap.runes().values().stream().anyMatch(aug ->
+                        com.aether.weave.engine.loom.LoomGridCompiler.checkCompatible(skill, aug, List.of()).compatible());
+                assertTrue(anyMatch, "Dead socket on skill " + skill.id() + " (tags=" + skill.baseTags() + ")");
             }
         }
 
-        // Verify all 16 Tier 3 MechanicModules are registered (7 core + 9 advanced, wireless_redstone replaced by surface_swap/block_rotator/void_cloud)
+        // Verify all 16 Tier 3 MechanicModules are registered
         assertEquals(16, registry.allModules().size(), "Expected 16 built-in Tier 3 MechanicModules");
         Set<WeaveKey> moduleIds = registry.allModules().stream()
                 .map(PrimitiveMetadata.MechanicModule::id)
@@ -203,11 +206,10 @@ class WeaveStorageTest {
 
         var trees = GraphCompiler.compileAll(snap);
         assertEquals(8, trees.size());
-        // Verify Tier 2 elevator milestone attached under elevator skill node
         var archTree = trees.get(WeaveKey.of("weave", "architect"));
         assertTrue(archTree.nodes().stream().anyMatch(n -> n.kind() == GraphCompiler.CompiledNode.NodeKind.MILESTONE));
 
-        // Verify end-to-end LoomGridCompiler auto-weave + Resonance activation on the real v2 snapshot!
+        // Verify end-to-end brain compilation + Resonance activation on the real default pack!
         ProfileState demo = new ProfileState(UUID.randomUUID(), 1L);
         demo.setMasterLevel(25);
         demo.disciplines().put(WeaveKey.of("weave", "conduit"), new DisciplineProgress(WeaveKey.of("weave", "conduit"), 0, 12, 0, 0));
@@ -216,13 +218,17 @@ class WeaveStorageTest {
                 WeaveKey.of("conduit", "frost_bolt"), 3, 0, 0, true, List.of(), Map.of(), Map.of(), RefundReceipt.EMPTY, 0L));
         demo.skills().put(WeaveKey.of("arcanum", "shadow_decoy"), new SkillProgress(
                 WeaveKey.of("arcanum", "shadow_decoy"), 2, 0, 0, true, List.of(), Map.of(), Map.of(), RefundReceipt.EMPTY, 0L));
-        com.aether.weave.engine.runtime.LearningTransactionEngine.syncAutoUnlockedAugments(snap, demo);
+        LearningTransactionEngine.syncAutoUnlockedRunes(snap, demo);
         var recBoard = com.aether.weave.engine.loom.LoomGridCompiler.recommendBoard(snap, demo);
         assertFalse(recBoard.isEmpty());
         var compiledBoard = com.aether.weave.engine.loom.LoomGridCompiler.compile(snap, demo.toView(), recBoard, false);
         assertTrue(compiledBoard.withinCapacity());
         assertNotNull(compiledBoard.activeResonance(), "Expected adjacent conduit+arcanum forms to awaken aether_architect Resonance");
         assertEquals(WeaveKey.of("codex", "aether_architect"), compiledBoard.activeResonance().id());
+
+        var brain = AetherFoldCompiler.compilePlayer(snap, demo.toView(), "world", 1L, support);
+        assertTrue(brain.report().inputModuleCount() >= 3);
+        assertTrue(brain.report().hiddenClassesCompiled() + brain.report().hiddenClassesReused() >= 1);
 
         // Verify config, bilingual language packs, and /weave new skill templates parse with zero YAML diagnostics
         YamlFormat yamlFmt = YamlFormat.create();
@@ -431,15 +437,16 @@ class WeaveStorageTest {
             @Override public void onDisable(UUID playerId) { disabled.add(playerId); }
         });
         List<UUID> cleaned = new java.util.ArrayList<>();
-        HostWeaveServices services = new HostWeaveServices(
-                null, null, null, null, null, null, null, null, null, null, null, null, null, null, () -> null, () -> null
+        SpiWeaveServicesAdapter services = new SpiWeaveServicesAdapter(
+                null, null, null, null, null, null, null, null, null, null, null, null, () -> null, () -> null
         );
-        PipelineRunner runner = new PipelineRunner(
-                registry, null, services, new PressureDecayTracker(),
-                WeaveTrace.newRecorder(8), () -> null, cleaned::add
+        FoldRuntime runtime = new FoldRuntime(
+                registry, _ -> null, services, null, new AnchorRuntime(null, () -> null, () -> null), null,
+                new PressureDecayTracker(), WeaveTrace.newRecorder(8),
+                () -> null, () -> null, cleaned::add
         );
         UUID pid = UUID.randomUUID();
-        runner.forgetPlayer(pid);
+        runtime.forgetPlayer(pid);
         assertEquals(List.of(pid), disabled);
         assertEquals(List.of(pid), cleaned);
     }
@@ -476,32 +483,6 @@ class WeaveStorageTest {
 
         fence.invalidate(pid, second.epoch());
         assertFalse(fence.isCurrent(pid, second.epoch()));
-    }
-
-    private static void assertNoBrokenInlineTargetActions(String owner, List<EffectNode> nodes) {
-        for (EffectNode n : nodes) {
-            if ("action".equals(n.type())) {
-                assertFalse(n.params().containsKey("target"),
-                        "Inline target override misparsed as action in " + owner);
-            }
-            assertNoBrokenInlineTargetActions(owner + "." + n.type(), n.children());
-            assertNoBrokenInlineTargetActions(owner + "." + n.type() + ".else", n.elseChildren());
-            if (n.targetOverride() != null) {
-                assertNoBrokenInlineTargetActions(owner + "." + n.type() + ".after", n.targetOverride().after());
-            }
-        }
-    }
-
-    private static void assertEffectsRegistered(DefaultStrandRegistry reg, String owner, List<EffectNode> nodes) {
-        for (EffectNode n : nodes) {
-            assertNotNull(reg.effectCompiler(n.type()),
-                    "Missing executable EffectCompiler for '" + n.type() + "' in " + owner);
-            assertEffectsRegistered(reg, owner + "." + n.type(), n.children());
-            assertEffectsRegistered(reg, owner + "." + n.type() + ".else", n.elseChildren());
-            if (n.targetOverride() != null) {
-                assertEffectsRegistered(reg, owner + "." + n.type() + ".after", n.targetOverride().after());
-            }
-        }
     }
 
     private static void assertValidMaterial(String owner, String rawIcon) {

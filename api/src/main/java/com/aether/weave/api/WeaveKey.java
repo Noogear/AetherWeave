@@ -71,11 +71,6 @@ public record WeaveKey(String namespace, String key) implements Comparable<Weave
         return namespace + ":" + key;
     }
 
-    /** Returns an identifier safe for use in Minecraft advancement resource paths. */
-    public String toResourcePath(String pluginNamespace) {
-        return pluginNamespace + ":" + namespace + "/" + key;
-    }
-
     private static String sanitizeSegment(String raw, boolean allowSlash) {
         String lower = raw.trim().toLowerCase(Locale.ROOT).replace('-', '_');
         StringBuilder sb = new StringBuilder(lower.length());

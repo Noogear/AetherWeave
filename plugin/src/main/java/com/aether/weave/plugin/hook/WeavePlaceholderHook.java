@@ -12,7 +12,9 @@ import com.aether.weave.api.profile.ProfileModels.SkillProgress;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.runtime.LearningTransactionEngine;
 import com.aether.weave.plugin.loom.CastingStanceManager;
-import com.aether.weave.plugin.runtime.WeavePlayerManager;
+import com.aether.weave.plugin.player.PlayerSession;
+import com.aether.weave.plugin.player.PlayerSessionStore;
+import com.aether.weave.plugin.player.ProgressionService;
 import com.aether.weave.plugin.ui.WeaveTextHelper;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.plugin.Plugin;
@@ -20,6 +22,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.function.Supplier;
 
 /**
@@ -31,7 +34,8 @@ public final class WeavePlaceholderHook implements AutoCloseable {
 
     private static final CachePolicy SHORT_CACHE = CachePolicy.player(250L);
 
-    private final WeavePlayerManager players;
+    private final PlayerSessionStore sessions;
+    private final @Nullable ProgressionService progression;
     private final Supplier<WeaveRegistrySnapshot> snapshotSupplier;
     private final @Nullable CastingStanceManager stanceManager;
     private final @Nullable NoveltyXpTracker noveltyXp;
@@ -41,20 +45,14 @@ public final class WeavePlaceholderHook implements AutoCloseable {
 
     public WeavePlaceholderHook(
             Plugin plugin,
-            WeavePlayerManager players,
-            Supplier<WeaveRegistrySnapshot> snapshotSupplier
-    ) {
-        this(plugin, players, snapshotSupplier, null, null);
-    }
-
-    public WeavePlaceholderHook(
-            Plugin plugin,
-            WeavePlayerManager players,
+            PlayerSessionStore sessions,
+            @Nullable ProgressionService progression,
             Supplier<WeaveRegistrySnapshot> snapshotSupplier,
             @Nullable CastingStanceManager stanceManager,
             @Nullable NoveltyXpTracker noveltyXp
     ) {
-        this.players = players;
+        this.sessions = sessions;
+        this.progression = progression;
         this.snapshotSupplier = snapshotSupplier;
         this.stanceManager = stanceManager;
         this.noveltyXp = noveltyXp;
@@ -79,16 +77,16 @@ public final class WeavePlaceholderHook implements AutoCloseable {
                 .player("resonance", SHORT_CACHE, ctx -> withSession(ctx, "", (s, _) -> {
                     var c = s.compiled();
                     if (c == null || c.compiledBoard() == null || c.compiledBoard().activeResonance() == null) return "";
-                    return WeaveTextHelper.stripTags(c.compiledBoard().activeResonance().display().name());
+                    return WeaveTextHelper.stripTags(c.compiledBoard().activeResonance().baseDisplay().name());
                 }))
                 .player("recent_aspect", SHORT_CACHE, ctx -> withSession(ctx, "", (s, snap) -> {
-                    WeaveKey recent = players.recentAspect(s.state().playerId());
+                    WeaveKey recent = progression != null ? progression.recentAspect(s.state().playerId()) : null;
                     if (recent == null) return "";
                     var d = snap.discipline(recent);
                     return d != null ? WeaveTextHelper.stripTags(d.display().name()) : recent.key();
                 }))
                 .player("recent_xp_pct", SHORT_CACHE, ctx -> withSession(ctx, "0", (s, snap) -> {
-                    WeaveKey recent = players.recentAspect(s.state().playerId());
+                    WeaveKey recent = progression != null ? progression.recentAspect(s.state().playerId()) : null;
                     if (recent == null) return "0";
                     var d = snap.discipline(recent);
                     var dp = s.viewSnapshot().disciplines().get(recent);
@@ -165,6 +163,14 @@ public final class WeavePlaceholderHook implements AutoCloseable {
         });
     }
 
+    private static final Map<String, java.util.function.Function<CastingStanceManager.SlotView, String>> SLOT_FIELD_EXTRACTORS = Map.of(
+            "id", sv -> sv.skillId() != null ? sv.skillId().asString() : "",
+            "name", sv -> sv.plainName().isEmpty() && sv.skillId() != null ? WeaveTextHelper.stripTags(sv.richName()) : sv.plainName(),
+            "ready", sv -> sv.skillId() != null && sv.ready() ? "true" : "false",
+            "cd", sv -> sv.ready() ? "0" : String.format(Locale.ROOT, "%.1f", sv.cooldownRemainingSec()),
+            "cd_pct", sv -> String.valueOf(sv.cooldownPercent())
+    );
+
     private String resolveSlotField(PlaceholderContext ctx, String rawIdx, String field) {
         if (stanceManager == null) return "";
         int slot;
@@ -174,19 +180,9 @@ public final class WeavePlaceholderHook implements AutoCloseable {
             return "";
         }
         if (slot < 1 || slot > CastingStanceManager.MAX_SLOTS) return "";
-        return withSession(ctx, "", (s, snap) -> {
-            List<CastingStanceManager.SlotView> views = stanceManager.resolveSlots(s, snap);
-            CastingStanceManager.SlotView sv = views.get(slot - 1);
-            return switch (field.trim().toLowerCase(Locale.ROOT)) {
-                case "id" -> sv.skillId() != null ? sv.skillId().asString() : "";
-                case "name" -> sv.plainName().isEmpty() && sv.skillId() != null
-                        ? WeaveTextHelper.stripTags(sv.richName()) : sv.plainName();
-                case "ready" -> sv.skillId() != null && sv.ready() ? "true" : "false";
-                case "cd" -> sv.ready() ? "0" : String.format(Locale.ROOT, "%.1f", sv.cooldownRemainingSec());
-                case "cd_pct" -> String.valueOf(sv.cooldownPercent());
-                default -> "";
-            };
-        });
+        var extractor = SLOT_FIELD_EXTRACTORS.get(field.trim().toLowerCase(Locale.ROOT));
+        if (extractor == null) return "";
+        return withSession(ctx, "", (s, snap) -> extractor.apply(stanceManager.resolveSlots(s, snap).get(slot - 1)));
     }
 
     private String resolveResourceMax(PlaceholderContext ctx, String rawId) {
@@ -199,14 +195,14 @@ public final class WeavePlaceholderHook implements AutoCloseable {
 
     @FunctionalInterface
     private interface SessionResolver {
-        String apply(WeavePlayerManager.Session session, WeaveRegistrySnapshot snapshot);
+        String apply(PlayerSession session, WeaveRegistrySnapshot snapshot);
     }
 
     private String withSession(PlaceholderContext ctx, String fallback, SessionResolver fn) {
         OfflinePlayer op = ctx.player();
         WeaveRegistrySnapshot snap = snapshotSupplier.get();
         if (op == null || snap == null) return fallback;
-        WeavePlayerManager.Session s = players.session(op.getUniqueId());
+        PlayerSession s = sessions.session(op.getUniqueId());
         if (s == null) return fallback;
         return fn.apply(s, snap);
     }

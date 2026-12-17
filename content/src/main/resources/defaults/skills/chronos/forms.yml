@@ -1,137 +1,185 @@
-# 时空织脉 — 7 项核心位移、回溯与控制奇术
+# 时空织脉技能配置
 skills:
   rift_blink:
     name: "<light_purple>裂隙闪现</light_purple>"
     icon: ENDER_PEARL
-    lore: "沿准星瞬移最多 <aqua>{dist}</aqua> 格，轻松跨过空岛缺口或躲避关键攻击"
+    lore: "沿准星瞬移跨过空岛缺口或躲避关键攻击"
     max-level: 5
     capacity-cost: 1
     sockets: 2
     tags: [skill.active, skill.movement, skill.chronos]
-    vars:
-      dist: { value: "6 + level * 2", unit: "格" }
-    on-slot-cast:
-      cd: "max(3s, 7s - level * 0.7s)"
-      cost: { mana: 14 }
-      module: weave:blink
-      config: { distance: dist, safe-ground: false }
+    rules:
+      - id: view_stats
+        on: always
+        do:
+          - var.set: { name: dist, expr: "6 + level * 2" }
+          - view.append_lore: "<gray>闪现距离: <aqua>{dist}</aqua> 格</gray>"
+      - id: blink_cast
+        on: slot_cast
+        cd: "max(3s, 7s - level * 0.7s)"
+        cost: { mana: 14 }
+        module: weave:blink
+        config: { distance: "6 + level * 2", safe-ground: false }
 
   deja_vu:
     name: "<gold>时间回溯 · 既视感</gold>"
     icon: RECOVERY_COMPASS
-    lore: "将自身位置与生命值瞬间倒流至 <white>{sec}</white> 秒之前"
+    lore: "将自身位置与生命值瞬间倒流至数秒之前"
     parents: [rift_blink]
     max-level: 4
     capacity-cost: 2
     sockets: 1
     tags: [skill.active, skill.defense, skill.chronos]
-    vars:
-      sec: { value: "2 + level", unit: "秒" }
-    on-slot-cast:
-      cd: "max(12s, 26s - level * 3s)"
-      cost: { mana: 28 }
-      do:
-        - history-rewind: "sec * 1000"
-      vfx: [{ ref: chrono_pulse }]
+    rules:
+      - id: view_stats
+        on: always
+        do:
+          - var.set: { name: sec, expr: "2 + level" }
+          - view.append_lore: "<gray>回溯时长: <white>{sec}</white> 秒</gray>"
+      - id: rewind
+        on: slot_cast
+        cd: "max(12s, 26s - level * 3s)"
+        cost: { mana: 28 }
+        do:
+          - history-rewind: { value: "(2 + level) * 1000" }
+        vfx: [{ ref: chrono_pulse }]
 
   rift_portal:
     name: "<dark_purple>双端裂隙门</dark_purple>"
     icon: CHORUS_FRUIT
-    lore: "首次施法立下裂隙锚点，再次施法于 <white>{dist}</white> 格内瞬间折返"
+    lore: "首次施法立下裂隙锚点，再次施法于有效距离内瞬间折返"
     parents: [rift_blink]
     max-level: 4
     capacity-cost: 1
     sockets: 1
     tags: [skill.active, skill.movement, skill.chronos]
-    vars:
-      dist: { value: "24 + level * 12", unit: "格" }
-      dur: { value: "20 + level * 8", unit: "秒" }
-    on-slot-cast:
-      cd: 2s
-      cost: { mana: 16, refund-on-miss: true }
-      module: weave:rift_portal
-      config: { max-distance: dist, duration-seconds: dur }
+    rules:
+      - id: view_stats
+        on: always
+        do:
+          - var.set: { name: dist, expr: "24 + level * 12" }
+          - var.set: { name: dur, expr: "20 + level * 8" }
+          - view.append_lore: "<gray>最大折返距离: <white>{dist}</white> 格 · 锚点留存 <white>{dur}</white> 秒</gray>"
+      - id: portal_cast
+        on: slot_cast
+        cd: 2s
+        cost: { mana: 16, refund-on-miss: true }
+        module: weave:rift_portal
+        config: { max-distance: "24 + level * 12", duration-seconds: "20 + level * 8" }
 
   void_swap:
     name: "<#c084fc>虚空换位</#c084fc>"
     icon: ENDER_EYE
-    lore: "锁定视线内 <white>{dist}</white> 格目标与其互换位置，并使对方短暂致盲减速"
+    lore: "锁定视线内目标与其互换位置，并使对方短暂致盲减速"
     parents: [rift_portal]
     max-level: 4
     capacity-cost: 1
     sockets: 1
     tags: [skill.active, skill.control, skill.chronos]
-    vars:
-      dist: { value: "12 + level * 3", unit: "格" }
-    on-slot-cast:
-      cd: "max(6s, 13s - level * 1.5s)"
-      cost: { mana: 18, refund-on-miss: true }
-      target: { type: raycast, range: dist, team: enemy }
-      do:
-        - swap-locations: true
-        - potion: "blindness 1 2s"
-        - potion: "slowness 2 2s"
-      vfx: [{ ref: rift_flash }]
+    rules:
+      - id: view_stats
+        on: always
+        do:
+          - var.set: { name: dist, expr: "12 + level * 3" }
+          - view.append_lore: "<gray>锁定射程: <white>{dist}</white> 格 · 换位并致盲减速</gray>"
+      - id: swap
+        on: slot_cast
+        cd: "max(6s, 13s - level * 1.5s)"
+        cost: { mana: 18, refund-on-miss: true }
+        do:
+          - swap-locations: { target: { type: raycast, range: "12 + level * 3", team: enemy } }
+          - potion: { target: { type: raycast, range: "12 + level * 3", team: enemy }, type: blindness, amp: 1, duration: 2s }
+          - potion: { target: { type: raycast, range: "12 + level * 3", team: enemy }, type: slowness, amp: 2, duration: 2s }
+        vfx: [{ ref: rift_flash }]
 
   borrowed_time:
     name: "<yellow>借时延伤</yellow>"
     icon: CLOCK
-    lore: "受击时延迟 <aqua>{defer}</aqua> 即时伤害，并在 3 秒后仅偿还其中的 60%"
+    lore: "受击时延迟一定比例即时伤害，并在 3 秒后仅偿还其中的 60%"
     parents: [deja_vu]
     max-level: 4
     capacity-cost: 1
     tags: [skill.reactive, skill.defense, skill.chronos]
-    vars:
-      defer: "18% + level * 7%"
-    on-damaged:
-      modifiers:
-        damage: "* (1 - defer)"
-      target: self
-      do:
-        - delay:
-            ticks: 60
-            do:
-              - damage: { amount: "event_damage * defer * 0.6", element: true }
+    states:
+      deferred_debt: { scope: PLAYER, kind: DOUBLE, default: 0, min: 0, max: 500 }
+    anchors:
+      debt_timer: { max: 1, ttl: 3s, visual: NONE }
+    rules:
+      - id: view_stats
+        on: always
+        do:
+          - var.set: { name: defer_pct, expr: "18 + level * 7" }
+          - view.append_lore: "<gray>延迟比例: <aqua>{defer_pct}%</aqua> · 3s 后仅结算 60%</gray>"
+      - id: defer_hit
+        on: damaged
+        modifiers:
+          damage: "* (1 - (0.18 + level * 0.07))"
+        do:
+          - state.add: { key: deferred_debt, value: "event_damage * (0.18 + level * 0.07) * 0.6" }
+          - anchor.spawn: { key: debt_timer, at: self, ttl: 3s }
+      - id: settle_debt
+        on: anchor.expire(debt_timer)
+        when: ["state.deferred_debt > 0.1"]
+        do:
+          - damage: { target: self, amount: "state.deferred_debt", element: true }
+          - state.clear: deferred_debt
 
   dead_zone:
     name: "<aqua>弹道死域</aqua>"
     icon: PHANTOM_MEMBRANE
-    lore: "瞬间偏转周围 <white>{rad}</white> 格内全部来袭弹道，并震退近身敌人"
+    lore: "瞬间偏转周围全部来袭弹道，并震退近身敌人"
     parents: [borrowed_time]
     max-level: 4
     capacity-cost: 1
     sockets: 1
     tags: [skill.active, skill.defense, skill.chronos, area.aoe]
-    vars:
-      rad: { value: "4 + level * 0.8", unit: "格" }
-    on-slot-cast:
-      cd: "max(4s, 9s - level * 1s)"
-      cost: { mana: 16 }
-      do:
-        - deflect-projectiles: { radius: rad }
-        - to: { type: sphere, radius: rad, team: enemy, max: 8 }
-          run: [{ knockback: 0.55 }]
-      vfx: [{ ref: holy_shield }]
+    rules:
+      - id: view_stats
+        on: always
+        do:
+          - var.set: { name: rad, expr: "4 + level * 0.8" }
+          - view.append_lore: "<gray>偏转半径: <white>{rad}</white> 格</gray>"
+      - id: deflect
+        on: slot_cast
+        cd: "max(4s, 9s - level * 1s)"
+        cost: { mana: 16 }
+        do:
+          - deflect-projectiles: { radius: "4 + level * 0.8" }
+          - push: { target: { type: sphere, origin: self, radius: "4 + level * 0.8", team: enemy, max: 8 }, power: 0.55, y: 0.2 }
+        vfx: [{ ref: holy_shield }]
 
   time_stasis:
     name: "<gradient:#eab308:#c084fc>时间凝滞</gradient>"
     icon: AMETHYST_BLOCK
     glow: true
-    lore: "展开持续 <white>4s</white> 的凝滞领域极度减速敌人，每秒施加 <gold>{dmg}</gold> 时空裂伤"
+    lore: "展开持续 <white>4s</white> 的凝滞领域极度减速敌人，每秒施加时空裂伤"
     parents: [deja_vu, dead_zone]
     max-level: 5
     capacity-cost: 2
     sockets: 2
     advancement: { frame: CHALLENGE }
     tags: [skill.active, skill.control, skill.chronos, delivery.zone, area.aoe]
-    vars:
-      rad: { value: "4.5 + level * 0.5", unit: "格" }
-      dmg: { value: "3 + level * 1.4", unit: "点" }
-    on-slot-cast:
-      cd: "max(10s, 18s - level * 1.4s)"
-      cost: { mana: 30 }
-      delivery: { type: zone, radius: rad, duration: 4s, period: 1s, team: enemy, particle: ENCHANT }
-      do:
-        - potion: "slowness 4 2s"
-        - damage: { amount: dmg, element: magic }
-      vfx: [{ ref: chrono_pulse }]
+    anchors:
+      stasis_field: { max: 1, ttl: 4s, visual: NONE }
+    rules:
+      - id: view_stats
+        on: always
+        do:
+          - var.set: { name: rad, expr: "4.5 + level * 0.5" }
+          - var.set: { name: dmg, expr: "3 + level * 1.4" }
+          - view.append_lore: "<gray>凝滞半径: <white>{rad}</white> 格 · 每秒 <gold>{dmg}</gold> 时空魔伤</gray>"
+      - id: deploy_stasis
+        on: slot_cast
+        cd: "max(10s, 18s - level * 1.4s)"
+        cost: { mana: 30 }
+        delivery: { type: zone, radius: "4.5 + level * 0.5", duration: 4s, period: 1s, team: enemy, particle: ENCHANT }
+        do:
+          - anchor.spawn: { key: stasis_field, at: self, ttl: 4s }
+          - potion: { target: { type: sphere, origin: self, radius: "4.5 + level * 0.5", team: enemy, max: 10 }, type: slowness, amp: 4, duration: 2s }
+          - damage: { target: { type: sphere, origin: self, radius: "4.5 + level * 0.5", team: enemy, max: 10 }, amount: "3 + level * 1.4", element: magic }
+        vfx: [{ ref: chrono_pulse }]
+      - id: stasis_pulse
+        on: anchor.tick(stasis_field, 1s)
+        do:
+          - potion: { target: { type: sphere, origin: anchor.stasis_field, radius: "4.5 + level * 0.5", team: enemy, max: 10 }, type: slowness, amp: 4, duration: 2s }
+          - damage: { target: { type: sphere, origin: anchor.stasis_field, radius: "4.5 + level * 0.5", team: enemy, max: 10 }, amount: "3 + level * 1.4", element: magic }

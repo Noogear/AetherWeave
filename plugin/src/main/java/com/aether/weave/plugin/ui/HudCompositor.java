@@ -2,30 +2,21 @@ package com.aether.weave.plugin.ui;
 
 import com.aether.config.paper.MessageBundle;
 import com.aether.hook.hud.ExternalHudDetector;
-import com.aether.packet.hud.CoalescedBossBar;
 import com.aether.packet.hud.HudArbitrator;
-import com.aether.text.AetherText;
-import com.aether.text.TagArgs;
-import com.aether.text.placeholder.CompiledPlaceholderTemplate;
-import com.aether.text.placeholder.ExternalPlaceholderBackend;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.model.DomainDefinitions.DisciplineDefinition;
-import com.aether.weave.api.model.DomainDefinitions.ResourceDefinition;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.runtime.LearningTransactionEngine;
-import com.aether.weave.plugin.runtime.WeavePlayerManager;
+import com.aether.weave.plugin.player.PlayerSession;
+import com.aether.weave.plugin.ui.PlayerHudState.ActionBarFrame;
+import com.aether.weave.plugin.ui.PlayerHudState.BarEntry;
 import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.format.TextDecoration;
-import net.kyori.adventure.text.minimessage.MiniMessage;
-import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
-import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import net.kyori.adventure.title.Title;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.Nullable;
 
 import java.time.Duration;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -36,23 +27,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
 /**
- * Low-bandwidth, low-allocation priority HUD compositor consolidating per-player ActionBar overlays,
- * fade-when-full idle resource displays, coalesced XP BossBars, and delta-encoded Titles behind a
- * single per-player state record.
- *
- * <ul>
- *   <li>Overlay &amp; idle ActionBars share leading/trailing coalescing (default 200ms) and keep-alive
- *       resends (default 1900ms, ahead of vanilla's 2000ms solid window before the 1000ms fade).</li>
- *   <li>Idle resource bars check full-resource auto-hide and quantized display slot values directly on
- *       dense {@code double[]} arrays before any string assembly, template lookup, or MiniMessage parse.</li>
- *   <li>External plugin ActionBars pause non-alert output via a single volatile deadline timestamp
- *       (zero scheduled tasks), paired with silent packet delivery via {@link HudArbitrator}.</li>
- *   <li>XP BossBars accumulate burst gains inside a configurable window (default 250ms), flush
- *       immediately on first show / discipline switch / level-up, skip sub-pixel progress deltas
- *       (&lt; 0.005f on vanilla's 182px bar), and guard color/overlay/name updates.</li>
- *   <li>Titles suppress short-window exact duplicates and emit animation times / subtitle packets
- *       only when changed or clearing a previously visible subtitle.</li>
- * </ul>
+ * Low-bandwidth priority HUD compositor coordinating ActionBar overlays, idle resource displays,
+ * coalesced XP BossBars, and delta-encoded Titles via {@link ActionBarSelector} and {@link XpBossBarPlanner}.
  */
 public final class HudCompositor implements AutoCloseable {
 
@@ -71,31 +47,13 @@ public final class HudCompositor implements AutoCloseable {
     /** Pluggable wire transport enabling silent PacketEvents sends, split Title elision, and headless tests. */
     public interface Transport extends AutoCloseable {
         Transport BUKKIT = new Transport() {
-            @Override
-            public void sendActionBar(Player player, Component content) {
-                player.sendActionBar(content);
-            }
-
-            @Override
-            public void showBossBar(Player player, BossBar bar) {
-                player.showBossBar(bar);
-            }
-
-            @Override
-            public void hideBossBar(Player player, BossBar bar) {
-                player.hideBossBar(bar);
-            }
-
-            @Override
-            public void sendTitle(
-                    Player player,
-                    Component main,
-                    Component subtitle,
-                    int fadeInTicks,
-                    int stayTicks,
-                    int fadeOutTicks,
-                    boolean sendTimes,
-                    boolean sendSubtitle
+            @Override public void sendActionBar(Player player, Component content) { player.sendActionBar(content); }
+            @Override public void showBossBar(Player player, BossBar bar) { player.showBossBar(bar); }
+            @Override public void hideBossBar(Player player, BossBar bar) { player.hideBossBar(bar); }
+            @Override public void sendTitle(
+                    Player player, Component main, Component subtitle,
+                    int fadeInTicks, int stayTicks, int fadeOutTicks,
+                    boolean sendTimes, boolean sendSubtitle
             ) {
                 Title.Times times = Title.Times.times(
                         Duration.ofMillis(fadeInTicks * 50L),
@@ -109,108 +67,12 @@ public final class HudCompositor implements AutoCloseable {
         void showBossBar(Player player, BossBar bar);
         void hideBossBar(Player player, BossBar bar);
         void sendTitle(
-                Player player,
-                Component main,
-                Component subtitle,
-                int fadeInTicks,
-                int stayTicks,
-                int fadeOutTicks,
-                boolean sendTimes,
-                boolean sendSubtitle
+                Player player, Component main, Component subtitle,
+                int fadeInTicks, int stayTicks, int fadeOutTicks,
+                boolean sendTimes, boolean sendSubtitle
         );
 
-        @Override
-        default void close() {}
-    }
-
-    private record BarEntry(Priority priority, long sequence, Component content, long expiresAtMs) {}
-
-    private record ActionBarFrame(Component content, Priority priority, long ttlMs) {}
-
-    private static final class PlayerHudState {
-        @Nullable Map<String, BarEntry> actionChannels;
-        long lastOverlaySeq;
-        int lastOverlayPrio = Integer.MIN_VALUE;
-        @Nullable Component lastOverlayContent;
-        long lastOverlaySentAtMs = Long.MIN_VALUE;
-        boolean overlayPending;
-
-        long @Nullable [] idleQuantized;
-        long lastIdleGeneration = Long.MIN_VALUE;
-        @Nullable Locale lastIdleLocale;
-        @Nullable String lastIdleTpl;
-        boolean lastIdleHasPapi;
-        @Nullable CompiledPlaceholderTemplate lastIdlePapiTpl;
-        @Nullable String @Nullable [] lastIdlePapiValues;
-        @Nullable Component lastIdleRendered;
-        long lastIdleSentAtMs = Long.MIN_VALUE;
-        long fullSinceMs = Long.MIN_VALUE;
-
-        volatile long externalPausedUntilMs = Long.MIN_VALUE;
-
-        final CoalescedBossBar bossBarTrack = new CoalescedBossBar();
-        @Nullable WeaveKey bossBarDiscId;
-        @Nullable BossBar.Color bossBarColor;
-        @Nullable Locale bossBarLocale;
-        @Nullable String bossBarTpl;
-        int bossBarLevel = Integer.MIN_VALUE;
-        boolean bossBarMaxed;
-        long bossBarQGain = Long.MIN_VALUE;
-        long bossBarQXp = Long.MIN_VALUE;
-        long bossBarQReq = Long.MIN_VALUE;
-        @Nullable Component bossBarTitle;
-        long bossBarExpiresAtMs = Long.MIN_VALUE;
-        long bossBarLastSentAtMs = Long.MIN_VALUE;
-        long bossBarGeneration;
-
-        boolean bossBarDirty;
-        @Nullable DisciplineDefinition pendingXpDisc;
-        @Nullable MessageBundle pendingXpMessages;
-        @Nullable LearningTransactionEngine.XpGainOutcome pendingXpOutcome;
-        double pendingXpGain;
-
-        boolean hasTitleTimes;
-        int lastTitleFadeIn;
-        int lastTitleStay;
-        int lastTitleFadeOut;
-        boolean lastTitleHadSubtitle;
-        @Nullable Component lastTitleMain;
-        @Nullable Component lastTitleSub;
-        long lastTitleSentAtMs = Long.MIN_VALUE;
-
-        void resetOverlaySent() {
-            lastOverlaySeq = 0L;
-            lastOverlayPrio = Integer.MIN_VALUE;
-            lastOverlayContent = null;
-            overlayPending = false;
-        }
-
-        @Nullable BossBar resetBossBar() {
-            bossBarGeneration++;
-            BossBar prev = bossBarTrack.reset();
-            bossBarDiscId = null;
-            bossBarColor = null;
-            bossBarLocale = null;
-            bossBarTpl = null;
-            bossBarLevel = Integer.MIN_VALUE;
-            bossBarMaxed = false;
-            bossBarQGain = Long.MIN_VALUE;
-            bossBarQXp = Long.MIN_VALUE;
-            bossBarQReq = Long.MIN_VALUE;
-            bossBarTitle = null;
-            bossBarExpiresAtMs = Long.MIN_VALUE;
-            bossBarLastSentAtMs = Long.MIN_VALUE;
-            clearPendingXp();
-            return prev;
-        }
-
-        void clearPendingXp() {
-            bossBarDirty = false;
-            pendingXpDisc = null;
-            pendingXpMessages = null;
-            pendingXpOutcome = null;
-            pendingXpGain = 0.0;
-        }
+        @Override default void close() {}
     }
 
     public static final String ARBITRATOR_CHANNEL = "weave:actionbar";
@@ -220,19 +82,6 @@ public final class HudCompositor implements AutoCloseable {
     public static final long DEFAULT_BOSSBAR_MIN_INTERVAL_MS = 250L;
     public static final long DEFAULT_TITLE_DEDUP_WINDOW_MS = 200L;
     private static final long VANILLA_OVERLAY_DURATION_MS = 3000L;
-    private static final String DEFAULT_IDLE_SEGMENT = "{color}{symbol} {cur}</color><#475569>/{max}</#475569>";
-    private static final TagResolver IDLE_TEMPLATE_KEYS = TagArgs.of("cur", "", "max", "");
-
-    private record XpBossBarPlan(
-            @Nullable BossBar existingBar,
-            long generation,
-            BossBar.Color color,
-            BossBar.Overlay overlay,
-            float progress,
-            boolean needsTitleRender,
-            @Nullable String titleRaw,
-            @Nullable Component previousTitle
-    ) {}
 
     private final LongSupplier clock;
     private volatile Transport transport;
@@ -251,19 +100,14 @@ public final class HudCompositor implements AutoCloseable {
     private volatile long bossBarMinIntervalMs = DEFAULT_BOSSBAR_MIN_INTERVAL_MS;
     private volatile long titleDedupWindowMs = DEFAULT_TITLE_DEDUP_WINDOW_MS;
 
-    public HudCompositor() {
-        this(System::currentTimeMillis, Transport.BUKKIT);
-    }
+    public HudCompositor() { this(System::currentTimeMillis, Transport.BUKKIT); }
 
     public HudCompositor(LongSupplier clock, Transport transport) {
         this.clock = Objects.requireNonNull(clock, "clock");
         this.transport = Objects.requireNonNull(transport, "transport");
     }
 
-    /** Attaches the shared AetherLib {@link HudArbitrator} for cross-plugin ActionBar arbitration. */
-    public void attachArbitrator(@Nullable HudArbitrator arbitrator) {
-        this.arbitrator = arbitrator;
-    }
+    public void attachArbitrator(@Nullable HudArbitrator arbitrator) { this.arbitrator = arbitrator; }
 
     public boolean isExternalHudManaged() {
         HudArbitrator arb = this.arbitrator;
@@ -272,9 +116,7 @@ public final class HudCompositor implements AutoCloseable {
 
     public void setExternalHudManaged(boolean enabled) {
         HudArbitrator arb = this.arbitrator;
-        if (arb != null) {
-            arb.setExternalHudManaged(enabled);
-        }
+        if (arb != null) arb.setExternalHudManaged(enabled);
     }
 
     public static HudArbitrator.ChannelPriority mapPriority(Priority priority) {
@@ -287,49 +129,20 @@ public final class HudCompositor implements AutoCloseable {
         };
     }
 
-    /** Installs a replacement packet transport (closing any previously installed non-default transport). */
-    public void setTransport(@Nullable Transport next) {
-        Transport target = next != null ? next : Transport.BUKKIT;
-        Transport prev = this.transport;
-        this.transport = target;
-        if (prev != target && prev != Transport.BUKKIT) {
-            try {
-                prev.close();
-            } catch (Exception ignored) {
-            }
-        }
-    }
-
     public void configure(boolean idleEnabled, boolean bossBarEnabled, long bossBarDurationTicks) {
         configure(idleEnabled, bossBarEnabled, bossBarDurationTicks, 3000L, BossBar.Overlay.NOTCHED_10);
     }
 
     public void configure(boolean idleEnabled, boolean bossBarEnabled, long bossBarDurationTicks, long idleHideWhenFullAfterMs, BossBar.Overlay overlay) {
-        configure(
-                idleEnabled,
-                bossBarEnabled,
-                bossBarDurationTicks,
-                idleHideWhenFullAfterMs,
-                overlay,
-                DEFAULT_ACTIONBAR_MIN_INTERVAL_MS,
-                DEFAULT_ACTIONBAR_KEEP_ALIVE_MS,
-                DEFAULT_EXTERNAL_PAUSE_MS,
-                DEFAULT_BOSSBAR_MIN_INTERVAL_MS,
-                DEFAULT_TITLE_DEDUP_WINDOW_MS
-        );
+        configure(idleEnabled, bossBarEnabled, bossBarDurationTicks, idleHideWhenFullAfterMs, overlay,
+                DEFAULT_ACTIONBAR_MIN_INTERVAL_MS, DEFAULT_ACTIONBAR_KEEP_ALIVE_MS,
+                DEFAULT_EXTERNAL_PAUSE_MS, DEFAULT_BOSSBAR_MIN_INTERVAL_MS, DEFAULT_TITLE_DEDUP_WINDOW_MS);
     }
 
     public void configure(
-            boolean idleEnabled,
-            boolean bossBarEnabled,
-            long bossBarDurationTicks,
-            long idleHideWhenFullAfterMs,
-            BossBar.Overlay overlay,
-            long actionBarMinIntervalMs,
-            long actionBarKeepAliveMs,
-            long externalPauseMs,
-            long bossBarMinIntervalMs,
-            long titleDedupWindowMs
+            boolean idleEnabled, boolean bossBarEnabled, long bossBarDurationTicks, long idleHideWhenFullAfterMs,
+            BossBar.Overlay overlay, long actionBarMinIntervalMs, long actionBarKeepAliveMs,
+            long externalPauseMs, long bossBarMinIntervalMs, long titleDedupWindowMs
     ) {
         this.idleActionBarEnabled = idleEnabled;
         this.xpBossBarEnabled = bossBarEnabled;
@@ -343,14 +156,8 @@ public final class HudCompositor implements AutoCloseable {
         this.titleDedupWindowMs = Math.max(0L, titleDedupWindowMs);
     }
 
-    public boolean isIdleActionBarEnabled() {
-        return idleActionBarEnabled;
-    }
+    public boolean isIdleActionBarEnabled() { return idleActionBarEnabled; }
 
-    /**
-     * Records an ActionBar sent by another plugin or vanilla source (safe to invoke directly from Netty
-     * I/O threads with zero scheduled-task allocations).
-     */
     public void notifyExternalActionBar(UUID playerId) {
         long pause = this.externalPauseMs;
         if (pause <= 0L || playerId == null) return;
@@ -372,11 +179,9 @@ public final class HudCompositor implements AutoCloseable {
             }
             map.put(channelId, new BarEntry(priority, seqGen.incrementAndGet(), content, expires));
             state.lastIdleSentAtMs = Long.MIN_VALUE;
-            toSend = selectActionBarPacketLocked(player, state, now, null, null, null);
+            toSend = selectActionBar(player, state, now, null, null, null);
         }
-        if (toSend != null) {
-            deliverActionBar(player, toSend);
-        }
+        if (toSend != null) deliverActionBar(player, toSend);
     }
 
     public void clearChannel(Player player, String channelId) {
@@ -396,43 +201,32 @@ public final class HudCompositor implements AutoCloseable {
                         && (now - state.lastOverlaySentAtMs) < VANILLA_OVERLAY_DURATION_MS;
                 state.resetOverlaySent();
                 state.lastOverlaySentAtMs = Long.MIN_VALUE;
-                if (wasVisible && now >= state.externalPausedUntilMs) {
-                    explicitClear = true;
-                }
+                if (wasVisible && now >= state.externalPausedUntilMs) explicitClear = true;
             } else {
                 state.lastOverlayPrio = Integer.MIN_VALUE;
-                toSend = selectActionBarPacketLocked(player, state, now, null, null, null);
+                toSend = selectActionBar(player, state, now, null, null, null);
             }
         }
-        if (explicitClear) {
-            clearArbitratedActionBar(player);
-        } else if (toSend != null) {
-            deliverActionBar(player, toSend);
-        }
+        if (explicitClear) clearArbitratedActionBar(player);
+        else if (toSend != null) deliverActionBar(player, toSend);
     }
 
     public void showXpBossBar(
-            Player player,
-            MessageBundle messages,
-            DisciplineDefinition disc,
-            double gain,
-            LearningTransactionEngine.XpGainOutcome outcome
+            Player player, MessageBundle messages, DisciplineDefinition disc,
+            double gain, LearningTransactionEngine.XpGainOutcome outcome
     ) {
         if (!xpBossBarEnabled) return;
         long now = clock.getAsLong();
         PlayerHudState state = stateOf(player.getUniqueId());
-        XpBossBarPlan plan;
+        XpBossBarPlanner.Plan plan;
         synchronized (state) {
             state.bossBarExpiresAtMs = now + xpBossBarDurationMs;
             WeaveKey discId = disc.id();
             boolean sameDisc = discId.equals(state.bossBarDiscId)
                     && (!state.bossBarDirty || state.pendingXpDisc == null || discId.equals(state.pendingXpDisc.id()));
             long minInterval = this.bossBarMinIntervalMs;
-            if (sameDisc
-                    && !outcome.leveledUp()
-                    && state.bossBarTrack.bar() != null
-                    && minInterval > 0L
-                    && state.bossBarLastSentAtMs != Long.MIN_VALUE
+            if (sameDisc && !outcome.leveledUp() && state.bossBarTrack.bar() != null
+                    && minInterval > 0L && state.bossBarLastSentAtMs != Long.MIN_VALUE
                     && (now - state.bossBarLastSentAtMs) < minInterval) {
                 state.pendingXpGain += gain;
                 state.pendingXpDisc = disc;
@@ -442,26 +236,15 @@ public final class HudCompositor implements AutoCloseable {
                 return;
             }
             double totalGain = (state.bossBarDirty && state.pendingXpDisc != null && discId.equals(state.pendingXpDisc.id()))
-                    ? state.pendingXpGain + gain
-                    : gain;
+                    ? state.pendingXpGain + gain : gain;
             state.clearPendingXp();
-            plan = planXpBossBarLocked(player, state, messages, disc, totalGain, outcome, now);
+            plan = XpBossBarPlanner.planLocked(player, state, messages, disc, totalGain, outcome, this.bossBarOverlay, now);
         }
-        BossBar newlyShown = applyXpBossBarPlan(player, state, messages, plan);
-        if (newlyShown != null) {
-            transport.showBossBar(player, newlyShown);
-        }
+        BossBar newlyShown = XpBossBarPlanner.applyPlan(player, state, messages, plan);
+        if (newlyShown != null) transport.showBossBar(player, newlyShown);
     }
 
-    /** Sends a Title with short-window exact-duplicate suppression and split times/subtitle elision. */
-    public void showTitle(
-            Player player,
-            @Nullable Component main,
-            @Nullable Component subtitle,
-            int fadeInTicks,
-            int stayTicks,
-            int fadeOutTicks
-    ) {
+    public void showTitle(Player player, @Nullable Component main, @Nullable Component subtitle, int fadeInTicks, int stayTicks, int fadeOutTicks) {
         HudArbitrator arb = this.arbitrator;
         if (arb != null) {
             arb.showTitle(player, main, subtitle, fadeInTicks, stayTicks, fadeOutTicks, this.titleDedupWindowMs);
@@ -478,20 +261,12 @@ public final class HudCompositor implements AutoCloseable {
         boolean sendSub;
         synchronized (state) {
             long dedup = this.titleDedupWindowMs;
-            if (dedup > 0L
-                    && state.lastTitleSentAtMs != Long.MIN_VALUE
-                    && (now - state.lastTitleSentAtMs) < dedup
-                    && state.lastTitleFadeIn == fi
-                    && state.lastTitleStay == st
-                    && state.lastTitleFadeOut == fo
-                    && safeMain.equals(state.lastTitleMain)
-                    && safeSub.equals(state.lastTitleSub)) {
+            if (dedup > 0L && state.lastTitleSentAtMs != Long.MIN_VALUE && (now - state.lastTitleSentAtMs) < dedup
+                    && state.lastTitleFadeIn == fi && state.lastTitleStay == st && state.lastTitleFadeOut == fo
+                    && safeMain.equals(state.lastTitleMain) && safeSub.equals(state.lastTitleSub)) {
                 return;
             }
-            sendTimes = !state.hasTitleTimes
-                    || state.lastTitleFadeIn != fi
-                    || state.lastTitleStay != st
-                    || state.lastTitleFadeOut != fo;
+            sendTimes = !state.hasTitleTimes || state.lastTitleFadeIn != fi || state.lastTitleStay != st || state.lastTitleFadeOut != fo;
             boolean hasSub = !Component.empty().equals(safeSub);
             sendSub = hasSub || state.lastTitleHadSubtitle;
             state.hasTitleTimes = true;
@@ -506,7 +281,7 @@ public final class HudCompositor implements AutoCloseable {
         transport.sendTitle(player, safeMain, safeSub, fi, st, fo, sendTimes, sendSub);
     }
 
-    public void tickPlayer(Player player, WeaveRegistrySnapshot snapshot, WeavePlayerManager.Session session, MessageBundle messages) {
+    public void tickPlayer(Player player, WeaveRegistrySnapshot snapshot, PlayerSession session, MessageBundle messages) {
         UUID pid = player.getUniqueId();
         PlayerHudState state = states.get(pid);
         boolean canShowIdle = idleActionBarEnabled && snapshot.resourcesBySlot().length > 0;
@@ -518,15 +293,12 @@ public final class HudCompositor implements AutoCloseable {
         BossBar barToShow = null;
         BossBar barToHide = null;
         ActionBarFrame actionBarToSend;
-        XpBossBarPlan xpPlan = null;
+        XpBossBarPlanner.Plan xpPlan = null;
         MessageBundle xpMessages = null;
         synchronized (state) {
             if (state.bossBarTrack.bar() != null && now >= state.bossBarExpiresAtMs) {
-                // Expire first so a pending plan can never be applied onto a reset/cleared bar.
                 barToHide = state.resetBossBar();
-            } else if (state.bossBarDirty
-                    && state.pendingXpDisc != null
-                    && state.pendingXpMessages != null
+            } else if (state.bossBarDirty && state.pendingXpDisc != null && state.pendingXpMessages != null
                     && state.pendingXpOutcome != null
                     && (state.bossBarLastSentAtMs == Long.MIN_VALUE || (now - state.bossBarLastSentAtMs) >= bossBarMinIntervalMs)) {
                 DisciplineDefinition disc = state.pendingXpDisc;
@@ -535,14 +307,12 @@ public final class HudCompositor implements AutoCloseable {
                 double totalGain = state.pendingXpGain;
                 state.clearPendingXp();
                 xpMessages = msgs;
-                xpPlan = planXpBossBarLocked(player, state, msgs, disc, totalGain, outcome, now);
+                xpPlan = XpBossBarPlanner.planLocked(player, state, msgs, disc, totalGain, outcome, this.bossBarOverlay, now);
             }
-            actionBarToSend = selectActionBarPacketLocked(player, state, now, snapshot, session, messages);
+            actionBarToSend = selectActionBar(player, state, now, snapshot, session, messages);
         }
         Transport tx = this.transport;
-        if (xpPlan != null) {
-            barToShow = applyXpBossBarPlan(player, state, xpMessages, xpPlan);
-        }
+        if (xpPlan != null) barToShow = XpBossBarPlanner.applyPlan(player, state, xpMessages, xpPlan);
         if (barToShow != null) tx.showBossBar(player, barToShow);
         if (barToHide != null) tx.hideBossBar(player, barToHide);
         if (actionBarToSend != null) deliverActionBar(player, actionBarToSend);
@@ -553,8 +323,7 @@ public final class HudCompositor implements AutoCloseable {
         if (state == null) return false;
         synchronized (state) {
             return (state.actionChannels != null && !state.actionChannels.isEmpty())
-                    || state.bossBarTrack.bar() != null
-                    || state.bossBarDirty;
+                    || state.bossBarTrack.bar() != null || state.bossBarDirty;
         }
     }
 
@@ -565,12 +334,8 @@ public final class HudCompositor implements AutoCloseable {
         PlayerHudState state = states.remove(pid);
         if (state == null) return;
         BossBar bar;
-        synchronized (state) {
-            bar = state.resetBossBar();
-        }
-        if (bar != null) {
-            transport.hideBossBar(player, bar);
-        }
+        synchronized (state) { bar = state.resetBossBar(); }
+        if (bar != null) transport.hideBossBar(player, bar);
     }
 
     public void forgetPlayer(UUID playerId) {
@@ -579,11 +344,20 @@ public final class HudCompositor implements AutoCloseable {
         states.remove(playerId);
     }
 
+    private @Nullable ActionBarFrame selectActionBar(
+            Player player, PlayerHudState state, long nowMs,
+            @Nullable WeaveRegistrySnapshot snapshot, @Nullable PlayerSession session, @Nullable MessageBundle messages
+    ) {
+        return ActionBarSelector.selectLocked(
+                player, state, nowMs, this.arbitrator,
+                this.idleActionBarEnabled, this.idleHideWhenFullAfterMs,
+                this.actionBarMinIntervalMs, this.actionBarKeepAliveMs, this.externalPauseMs,
+                snapshot, session, messages);
+    }
+
     private void deliverActionBar(Player player, ActionBarFrame frame) {
         HudArbitrator arb = this.arbitrator;
         if (arb != null) {
-            // Always register Weave's channel + priority so other Aether plugins coordinate with us
-            // instead of overwriting or triggering external-pause on low-priority frames.
             arb.publish(player, ARBITRATOR_CHANNEL, mapPriority(frame.priority()), frame.content(), frame.ttlMs());
             return;
         }
@@ -599,385 +373,12 @@ public final class HudCompositor implements AutoCloseable {
         this.transport.sendActionBar(player, Component.empty());
     }
 
-    private PlayerHudState stateOf(UUID playerId) {
-        return states.computeIfAbsent(playerId, _ -> new PlayerHudState());
-    }
-
-    private XpBossBarPlan planXpBossBarLocked(
-            Player player,
-            PlayerHudState state,
-            MessageBundle messages,
-            DisciplineDefinition disc,
-            double gain,
-            LearningTransactionEngine.XpGainOutcome outcome,
-            long nowMs
-    ) {
-        Locale locale = messages.resolveLocale(player);
-        BossBar.Color color = disc.bossBarColor();
-        BossBar.Overlay overlay = this.bossBarOverlay;
-        boolean maxed = outcome.newLevel() >= disc.maxLevel() || outcome.xpForNext() <= 0.0;
-        float progress = maxed ? 1.0f : (float) Math.max(0.0, Math.min(1.0, outcome.newXp() / outcome.xpForNext()));
-        String key = maxed ? "hud.xp-max" : "hud.xp-gain";
-        String tpl = messages.raw(locale, key);
-        if (tpl == null || tpl.equals(key)) {
-            tpl = maxed
-                    ? "{color}{name}</color> <#fbbf24>Lv.{level} MAX</#fbbf24>"
-                    : "{color}{name} <#f8fafc>Lv.{level}</#f8fafc> <#334155>·</#334155> <#4ade80>+{gain}</#4ade80> <#94a3b8>({xp}/{req})</#94a3b8>";
-        }
-        long qGain = quantize(gain);
-        long qXp = quantize(outcome.newXp());
-        long qReq = quantize(outcome.xpForNext());
-        boolean hasPapi = CompiledPlaceholderTemplate.hasPotentialToken(tpl);
-        boolean titleInputsMatch = !hasPapi
-                && state.bossBarTitle != null
-                && disc.id().equals(state.bossBarDiscId)
-                && state.bossBarLevel == outcome.newLevel()
-                && state.bossBarMaxed == maxed
-                && state.bossBarQGain == qGain
-                && state.bossBarQXp == qXp
-                && state.bossBarQReq == qReq
-                && color == state.bossBarColor
-                && Objects.equals(state.bossBarLocale, locale)
-                && Objects.equals(state.bossBarTpl, tpl);
-
-        String titleRaw = null;
-        if (!titleInputsMatch) {
-            titleRaw = tpl
-                    .replace("{color}", colorTag(color))
-                    .replace("{name}", WeaveTextHelper.resolveMarkup(messages, locale, disc.display().name()))
-                    .replace("{level}", String.valueOf(outcome.newLevel()))
-                    .replace("{gain}", WeaveTextHelper.fmt(gain))
-                    .replace("{xp}", WeaveTextHelper.fmt(outcome.newXp()))
-                    .replace("{req}", WeaveTextHelper.fmt(outcome.xpForNext()));
-        }
-        Component previousTitle = state.bossBarTitle;
-
-        state.bossBarDiscId = disc.id();
-        state.bossBarColor = color;
-        state.bossBarLevel = outcome.newLevel();
-        state.bossBarMaxed = maxed;
-        state.bossBarQGain = qGain;
-        state.bossBarQXp = qXp;
-        state.bossBarQReq = qReq;
-        state.bossBarLocale = locale;
-        state.bossBarTpl = tpl;
-        state.bossBarLastSentAtMs = nowMs;
-
-        return new XpBossBarPlan(
-                state.bossBarTrack.bar(), state.bossBarGeneration, color, overlay, progress,
-                !titleInputsMatch, titleRaw, previousTitle);
-    }
-
-    private @Nullable BossBar applyXpBossBarPlan(
-            Player player,
-            PlayerHudState state,
-            MessageBundle messages,
-            XpBossBarPlan plan
-    ) {
-        Component rendered = plan.needsTitleRender() && plan.titleRaw() != null
-                ? WeaveTextHelper.renderForPlayer(messages, player, plan.titleRaw())
-                : null;
-        synchronized (state) {
-            if (state.bossBarGeneration != plan.generation()) {
-                return null;
-            }
-            if (state.bossBarTrack.bar() != plan.existingBar()) {
-                // Another thread created/cleared the bar concurrently; drop the stale plan.
-                return null;
-            }
-            Component title = rendered != null ? rendered : plan.previousTitle();
-            if (title == null) title = Component.empty();
-            state.bossBarTitle = title;
-            return state.bossBarTrack.apply(title, plan.progress(), plan.color(), plan.overlay());
-        }
-    }
-
-    private @Nullable ActionBarFrame selectActionBarPacketLocked(
-            Player player,
-            PlayerHudState state,
-            long nowMs,
-            @Nullable WeaveRegistrySnapshot snapshot,
-            @Nullable WeavePlayerManager.Session session,
-            @Nullable MessageBundle messages
-    ) {
-        Map<String, BarEntry> map = state.actionChannels;
-        BarEntry winner = null;
-        if (map != null && !map.isEmpty()) {
-            for (var it = map.entrySet().iterator(); it.hasNext(); ) {
-                BarEntry e = it.next().getValue();
-                if (nowMs >= e.expiresAtMs()) {
-                    it.remove();
-                    continue;
-                }
-                if (winner == null
-                        || e.priority().weight > winner.priority().weight
-                        || (e.priority().weight == winner.priority().weight && e.sequence() > winner.sequence())) {
-                    winner = e;
-                }
-            }
-            if (map.isEmpty()) {
-                state.actionChannels = null;
-            }
-        }
-
-        HudArbitrator arb = this.arbitrator;
-        boolean externalPaused = externalPauseMs > 0L
-                && ((state.externalPausedUntilMs != Long.MIN_VALUE && nowMs < state.externalPausedUntilMs)
-                || (arb != null && arb.isExternalActionBarPaused(player.getUniqueId(), externalPauseMs)));
-
-        if (winner != null) {
-            if (externalPaused && winner.priority().weight < Priority.ALERT.weight) {
-                state.lastOverlaySentAtMs = Long.MIN_VALUE;
-                return null;
-            }
-            boolean sameSeq = winner.sequence() == state.lastOverlaySeq;
-            boolean sameContent = sameSeq || winner.content().equals(state.lastOverlayContent);
-            long elapsed = state.lastOverlaySentAtMs == Long.MIN_VALUE ? Long.MAX_VALUE : (nowMs - state.lastOverlaySentAtMs);
-            if (sameContent && !state.overlayPending) {
-                state.lastOverlaySeq = winner.sequence();
-                state.lastOverlayPrio = winner.priority().weight;
-                if (elapsed < actionBarKeepAliveMs) {
-                    return null;
-                }
-                state.lastOverlaySentAtMs = nowMs;
-                Component cached = state.lastOverlayContent != null ? state.lastOverlayContent : winner.content();
-                return new ActionBarFrame(cached, winner.priority(), Math.max(250L, winner.expiresAtMs() - nowMs));
-            }
-            if (sameContent) {
-                state.lastOverlaySeq = winner.sequence();
-                state.lastOverlayPrio = winner.priority().weight;
-                state.overlayPending = false;
-                if (elapsed < actionBarKeepAliveMs) {
-                    return null;
-                }
-                state.lastOverlaySentAtMs = nowMs;
-                Component cached = state.lastOverlayContent != null ? state.lastOverlayContent : winner.content();
-                return new ActionBarFrame(cached, winner.priority(), Math.max(250L, winner.expiresAtMs() - nowMs));
-            }
-            boolean escalated = winner.priority().weight > state.lastOverlayPrio;
-            if (!escalated && elapsed < actionBarMinIntervalMs) {
-                state.overlayPending = true;
-                return null;
-            }
-            state.lastOverlaySeq = winner.sequence();
-            state.lastOverlayPrio = winner.priority().weight;
-            state.lastOverlayContent = winner.content();
-            state.lastOverlaySentAtMs = nowMs;
-            state.overlayPending = false;
-            return new ActionBarFrame(winner.content(), winner.priority(), Math.max(250L, winner.expiresAtMs() - nowMs));
-        }
-
-        if (state.lastOverlaySeq != 0L) {
-            state.resetOverlaySent();
-        }
-
-        if (!idleActionBarEnabled || snapshot == null || session == null || messages == null) {
-            return null;
-        }
-        if (externalPaused) {
-            state.lastIdleSentAtMs = Long.MIN_VALUE;
-            return null;
-        }
-        ResourceDefinition[] resArr = snapshot.resourcesBySlot();
-        int count = resArr.length;
-        if (count == 0) return null;
-
-        double[] resVals = session.resourceValues();
-        int needed = count * 2;
-        long[] prevQ = state.idleQuantized;
-        boolean valuesMatch = prevQ != null && prevQ.length == needed;
-        boolean allFull = true;
-        boolean hasAny = false;
-        for (int i = 0; i < count; i++) {
-            ResourceDefinition r = resArr[i];
-            if (r == null) {
-                if (valuesMatch && (prevQ[i * 2] != Long.MIN_VALUE || prevQ[i * 2 + 1] != Long.MIN_VALUE)) {
-                    valuesMatch = false;
-                }
-                continue;
-            }
-            hasAny = true;
-            double max = session.resourceMax(i, snapshot);
-            double cur = (i < resVals.length) ? resVals[i] : max;
-            if (cur + 0.01 < max) allFull = false;
-            if (valuesMatch && (prevQ[i * 2] != quantize(cur) || prevQ[i * 2 + 1] != quantize(max))) {
-                valuesMatch = false;
-            }
-        }
-        if (!hasAny) return null;
-
-        long hideAfter = this.idleHideWhenFullAfterMs;
-        if (hideAfter > 0L) {
-            if (allFull) {
-                if (state.fullSinceMs == Long.MIN_VALUE) {
-                    state.fullSinceMs = nowMs;
-                } else if ((nowMs - state.fullSinceMs) >= hideAfter) {
-                    state.lastIdleSentAtMs = Long.MIN_VALUE;
-                    return null;
-                }
-            } else {
-                state.fullSinceMs = Long.MIN_VALUE;
-            }
-        } else {
-            state.fullSinceMs = Long.MIN_VALUE;
-        }
-
-        Locale locale = messages.resolveLocale(player);
-        String rawTpl = messages.raw(locale, "hud.idle-segment");
-        String tpl = rawTpl != null ? rawTpl : DEFAULT_IDLE_SEGMENT;
-        long elapsed = state.lastIdleSentAtMs == Long.MIN_VALUE ? Long.MAX_VALUE : (nowMs - state.lastIdleSentAtMs);
-        long gen = snapshot.generation();
-
-        long idleTtlMs = Math.max(actionBarKeepAliveMs + 400L, 2500L);
-        if (valuesMatch
-                && state.lastIdleRendered != null
-                && state.lastIdleGeneration == gen
-                && Objects.equals(state.lastIdleLocale, locale)
-                && Objects.equals(state.lastIdleTpl, tpl)) {
-            if (!state.lastIdleHasPapi) {
-                if (elapsed < actionBarKeepAliveMs) return null;
-                state.lastIdleSentAtMs = nowMs;
-                return new ActionBarFrame(state.lastIdleRendered, Priority.IDLE, idleTtlMs);
-            }
-            ExternalPlaceholderBackend backend = AetherText.externalPlaceholderBackend();
-            CompiledPlaceholderTemplate papiTpl = state.lastIdlePapiTpl;
-            if (backend != null && backend.isAvailable() && papiTpl != null) {
-                if (elapsed < actionBarMinIntervalMs) return null;
-                String[] papiValues = papiTpl.evaluateTokenValues(backend, player, player);
-                if (Arrays.equals(state.lastIdlePapiValues, papiValues)) {
-                    if (elapsed < actionBarKeepAliveMs) return null;
-                    state.lastIdleSentAtMs = nowMs;
-                    return new ActionBarFrame(state.lastIdleRendered, Priority.IDLE, idleTtlMs);
-                }
-                Component comp = renderIdleSegments(snapshot, session, resArr, resVals,
-                        state.lastIdleTpl != null ? state.lastIdleTpl : DEFAULT_IDLE_SEGMENT,
-                        true, papiValues, backend, locale, player);
-                state.lastIdlePapiValues = papiValues;
-                state.lastIdleRendered = comp;
-                state.lastIdleSentAtMs = nowMs;
-                return new ActionBarFrame(comp, Priority.IDLE, idleTtlMs);
-            }
-        }
-
-        if (elapsed < actionBarMinIntervalMs) {
-            return null;
-        }
-
-        if (prevQ == null || prevQ.length != needed) {
-            prevQ = new long[needed];
-            state.idleQuantized = prevQ;
-        }
-        for (int i = 0; i < count; i++) {
-            ResourceDefinition r = resArr[i];
-            if (r == null) {
-                prevQ[i * 2] = Long.MIN_VALUE;
-                prevQ[i * 2 + 1] = Long.MIN_VALUE;
-                continue;
-            }
-            double max = session.resourceMax(i, snapshot);
-            double cur = (i < resVals.length) ? resVals[i] : max;
-            prevQ[i * 2] = quantize(cur);
-            prevQ[i * 2 + 1] = quantize(max);
-        }
-
-        // Compile the raw template (constant key) instead of per-tick substituted markup so the
-        // shared CompiledPlaceholderTemplate cache is never polluted by dynamic cur/max values.
-        CompiledPlaceholderTemplate rawCompiled = CompiledPlaceholderTemplate.compileCached(tpl);
-        boolean hasPapi = !rawCompiled.isStatic();
-        CompiledPlaceholderTemplate papiTpl = hasPapi ? rawCompiled : null;
-        String[] papiValues = null;
-        ExternalPlaceholderBackend backend = null;
-        if (hasPapi) {
-            backend = AetherText.externalPlaceholderBackend();
-            if (backend != null && backend.isAvailable()) {
-                papiValues = papiTpl.evaluateTokenValues(backend, player, player);
-            }
-        }
-        Component comp = renderIdleSegments(snapshot, session, resArr, resVals, tpl,
-                hasPapi && papiValues != null, papiValues, backend, locale, player);
-
-        state.lastIdleGeneration = gen;
-        state.lastIdleLocale = locale;
-        state.lastIdleTpl = tpl;
-        state.lastIdleHasPapi = hasPapi;
-        state.lastIdlePapiTpl = papiTpl;
-        state.lastIdlePapiValues = papiValues;
-        state.lastIdleRendered = comp;
-        state.lastIdleSentAtMs = nowMs;
-        return new ActionBarFrame(comp, Priority.IDLE, idleTtlMs);
-    }
-
-    private Component renderIdleSegments(
-            WeaveRegistrySnapshot snapshot,
-            WeavePlayerManager.Session session,
-            ResourceDefinition[] resArr,
-            double[] resVals,
-            String rawTpl,
-            boolean hasPapi,
-            @Nullable String[] papiValues,
-            @Nullable ExternalPlaceholderBackend backend,
-            Locale locale,
-            Player player
-    ) {
-        Component combined = Component.empty();
-        boolean first = true;
-        MiniMessage mm = AetherText.miniMessage(locale);
-        for (int i = 0; i < resArr.length; i++) {
-            ResourceDefinition r = resArr[i];
-            if (r == null) continue;
-            double max = session.resourceMax(i, snapshot);
-            double cur = (i < resVals.length) ? resVals[i] : max;
-            String symbol = r.symbol().isEmpty() ? r.displayName() : r.symbol();
-            String segmentRaw = rawTpl
-                    .replace("{color}", r.color())
-                    .replace("{symbol}", symbol);
-            String segmentNormalized = AetherText.normalizePlaceholders(segmentRaw, IDLE_TEMPLATE_KEYS);
-            TagResolver resolver = TagResolver.builder()
-                    .resolver(Placeholder.unparsed("cur", WeaveTextHelper.fmt(cur)))
-                    .resolver(Placeholder.unparsed("max", WeaveTextHelper.fmt(max)))
-                    .build();
-            Component segment;
-            if (hasPapi && backend != null && backend.isAvailable()) {
-                CompiledPlaceholderTemplate segmentTpl = CompiledPlaceholderTemplate.compileCached(segmentNormalized);
-                if (segmentTpl.isStatic()) {
-                    segment = mm.deserialize(segmentNormalized, resolver);
-                } else {
-                    String[] values = papiValues != null && papiValues.length == segmentTpl.tokenCount()
-                            ? papiValues
-                            : segmentTpl.evaluateTokenValues(backend, player, player);
-                    segment = segmentTpl.renderComponentFromValues(values, backend, player, player, mm, resolver);
-                }
-            } else {
-                segment = mm.deserialize(segmentNormalized, resolver);
-            }
-            segment = segment.decorationIfAbsent(TextDecoration.ITALIC, TextDecoration.State.FALSE);
-            if (!first) combined = combined.append(Component.text("   "));
-            combined = combined.append(segment);
-            first = false;
-        }
-        return combined;
-    }
-
-    private static long quantize(double value) {
-        return Double.isFinite(value) ? Math.round(value * 100.0) : Long.MIN_VALUE + 1L;
-    }
+    private PlayerHudState stateOf(UUID playerId) { return states.computeIfAbsent(playerId, _ -> new PlayerHudState()); }
 
     public static BossBar.Overlay parseOverlay(@Nullable String raw) {
         if (raw == null || raw.isBlank()) return BossBar.Overlay.NOTCHED_10;
         try { return BossBar.Overlay.valueOf(raw.trim().toUpperCase(Locale.ROOT)); }
         catch (IllegalArgumentException ex) { return BossBar.Overlay.NOTCHED_10; }
-    }
-
-    private static String colorTag(BossBar.Color c) {
-        return switch (c) {
-            case RED -> "<#f87171>";
-            case YELLOW -> "<#fbbf24>";
-            case GREEN -> "<#4ade80>";
-            case PURPLE -> "<#c084fc>";
-            case PINK -> "<#f472b6>";
-            case WHITE -> "<#f8fafc>";
-            default -> "<#38bdf8>";
-        };
     }
 
     @Override
@@ -987,10 +388,7 @@ public final class HudCompositor implements AutoCloseable {
         Transport tx = this.transport;
         this.transport = Transport.BUKKIT;
         if (tx != Transport.BUKKIT) {
-            try {
-                tx.close();
-            } catch (Exception ignored) {
-            }
+            try { tx.close(); } catch (Exception ignored) {}
         }
     }
 }

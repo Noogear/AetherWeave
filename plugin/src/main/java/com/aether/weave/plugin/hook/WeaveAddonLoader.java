@@ -7,7 +7,9 @@ import com.aether.config.yaml.YamlFormat;
 import com.aether.extension.AddonManager;
 import com.aether.extension.AddonManifest;
 import com.aether.extension.DagAddonClassLoader;
-import com.aether.extension.ResourceScope;
+import com.aether.kernel.ComponentContainer;
+import com.aether.kernel.ComponentContext;
+import com.aether.kernel.ComponentLifecycle;
 import com.aether.weave.api.WeaveKey;
 import com.aether.weave.api.spi.PrimitiveMetadata;
 import com.aether.weave.api.spi.PrimitiveMetadata.Category;
@@ -47,7 +49,7 @@ import java.util.stream.Stream;
 /**
  * Isolated JAR addon loader powered by {@code AetherLib:aether-extension}'s unified
  * {@link AddonManager} ({@link DagAddonClassLoader} + topological dependency sorting +
- * per-addon LIFO {@link ResourceScope} cleanup).
+ * per-addon child {@link ComponentContainer} LIFO cleanup).
  */
 public final class WeaveAddonLoader implements AutoCloseable {
 
@@ -73,6 +75,7 @@ public final class WeaveAddonLoader implements AutoCloseable {
     public WeaveAddonLoader(
             Path dataDir,
             ClassLoader hostClassLoader,
+            @Nullable ComponentContainer parentContainer,
             StrandRegistry registry,
             Logger logger
     ) {
@@ -82,6 +85,7 @@ public final class WeaveAddonLoader implements AutoCloseable {
         this.logger = logger;
         this.addonManager = new AddonManager<>(
                 hostClassLoader,
+                parentContainer,
                 BLOCKED_PREFIXES,
                 PARENT_FIRST_PREFIXES,
                 err -> logger.warn("Error in AetherWeave addon lifecycle", err)
@@ -203,7 +207,7 @@ public final class WeaveAddonLoader implements AutoCloseable {
         }
     }
 
-    private final class ContentPackAddon implements AddonManager.ManagedAddon {
+    private final class ContentPackAddon implements AddonManager.ManagedAddon, ComponentLifecycle.Enableable {
         private final String addonId;
         private final DagAddonClassLoader classLoader;
         private final List<String> packIdSink;
@@ -215,8 +219,8 @@ public final class WeaveAddonLoader implements AutoCloseable {
         }
 
         @Override
-        public void onEnable(ResourceScope scope) {
-            StrandRegistry tracked = new ScopedRegistry(registry, scope);
+        public void enable(ComponentContext ctx) {
+            StrandRegistry tracked = new ScopedRegistry(registry, ctx);
             ServiceLoader<WeaveContentPack> loader = ServiceLoader.load(WeaveContentPack.class, classLoader);
             int countInJar = 0;
             for (WeaveContentPack pack : loader) {
@@ -234,15 +238,15 @@ public final class WeaveAddonLoader implements AutoCloseable {
         }
     }
 
-    private record ScopedRegistry(StrandRegistry delegate, ResourceScope scope) implements StrandRegistry {
-        @Override public AutoCloseable register(PrimitiveMetadata metadata) { return scope.track(delegate.register(metadata)); }
-        @Override public AutoCloseable registerCondition(PrimitiveMetadata metadata, ConditionCompiler compiler) { return scope.track(delegate.registerCondition(metadata, compiler)); }
-        @Override public AutoCloseable registerEffect(PrimitiveMetadata metadata, EffectCompiler compiler) { return scope.track(delegate.registerEffect(metadata, compiler)); }
-        @Override public AutoCloseable registerTargeter(PrimitiveMetadata metadata, TargeterCompiler compiler) { return scope.track(delegate.registerTargeter(metadata, compiler)); }
-        @Override public AutoCloseable registerDelivery(PrimitiveMetadata metadata, DeliveryCompiler compiler) { return scope.track(delegate.registerDelivery(metadata, compiler)); }
-        @Override public AutoCloseable registerModifier(PrimitiveMetadata metadata, ModifierHandler handler) { return scope.track(delegate.registerModifier(metadata, handler)); }
-        @Override public AutoCloseable registerTriggerAdapter(TriggerAdapter adapter) { return scope.track(delegate.registerTriggerAdapter(adapter)); }
-        @Override public AutoCloseable registerModule(MechanicModule module) { return scope.track(delegate.registerModule(module)); }
+    private record ScopedRegistry(StrandRegistry delegate, ComponentContext ctx) implements StrandRegistry {
+        @Override public AutoCloseable register(PrimitiveMetadata metadata) { return ctx.track(delegate.register(metadata)); }
+        @Override public AutoCloseable registerCondition(PrimitiveMetadata metadata, ConditionCompiler compiler) { return ctx.track(delegate.registerCondition(metadata, compiler)); }
+        @Override public AutoCloseable registerEffect(PrimitiveMetadata metadata, EffectCompiler compiler) { return ctx.track(delegate.registerEffect(metadata, compiler)); }
+        @Override public AutoCloseable registerTargeter(PrimitiveMetadata metadata, TargeterCompiler compiler) { return ctx.track(delegate.registerTargeter(metadata, compiler)); }
+        @Override public AutoCloseable registerDelivery(PrimitiveMetadata metadata, DeliveryCompiler compiler) { return ctx.track(delegate.registerDelivery(metadata, compiler)); }
+        @Override public AutoCloseable registerModifier(PrimitiveMetadata metadata, ModifierHandler handler) { return ctx.track(delegate.registerModifier(metadata, handler)); }
+        @Override public AutoCloseable registerTriggerAdapter(TriggerAdapter adapter) { return ctx.track(delegate.registerTriggerAdapter(adapter)); }
+        @Override public AutoCloseable registerModule(MechanicModule module) { return ctx.track(delegate.registerModule(module)); }
 
         @Override public @Nullable PrimitiveMetadata find(Category category, String id) { return delegate.find(category, id); }
         @Override public Collection<PrimitiveMetadata> all(Category category) { return delegate.all(category); }

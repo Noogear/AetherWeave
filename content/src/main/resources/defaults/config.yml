@@ -145,12 +145,6 @@ runtime:
   excluded-share-xp-disciplines: [codex]
   # 允许技能便携打开的原版工作台类型
   allowed-stations: [anvil, grindstone, stonecutter, loom, cartography_table, smithing]
-  status-aliases:
-    bleed: wither
-    stun: slowness
-    freeze: slowness
-    root: slowness
-    silence: weakness
   block-cycles:
     copper_oxidation: [COPPER_BLOCK, EXPOSED_COPPER, WEATHERED_COPPER, OXIDIZED_COPPER]
     cut_copper_oxidation: [CUT_COPPER, EXPOSED_CUT_COPPER, WEATHERED_CUT_COPPER, OXIDIZED_CUT_COPPER]

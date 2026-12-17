@@ -5,7 +5,9 @@ import com.aether.weave.api.model.LoomModels.RuneRecipeSpec;
 import com.aether.weave.api.profile.ProfileModels.DisciplineProgress;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.runtime.ProfileState;
-import com.aether.weave.plugin.runtime.WeavePlayerManager;
+import com.aether.weave.plugin.player.AdvancementSignalService;
+import com.aether.weave.plugin.player.PlayerSession;
+import com.aether.weave.plugin.player.PlayerSessionStore;
 import org.bukkit.Material;
 import org.bukkit.Sound;
 import org.bukkit.entity.Player;
@@ -28,24 +30,25 @@ public final class RuneForgeService {
         public static ForgeOutcome fail(String key, Map<String, String> params) { return new ForgeOutcome(false, key, params); }
     }
 
-    private final WeavePlayerManager players;
+    private final PlayerSessionStore players;
     private final RuneItemService runeItems;
-    private com.aether.weave.plugin.runtime.WeaveAdvancementSignals advancementSignals;
+    private final @Nullable AdvancementSignalService advancementSignals;
 
-    public RuneForgeService(WeavePlayerManager players, RuneItemService runeItems) {
+    public RuneForgeService(
+            PlayerSessionStore players,
+            RuneItemService runeItems,
+            @Nullable AdvancementSignalService advancementSignals
+    ) {
         this.players = players;
         this.runeItems = runeItems;
+        this.advancementSignals = advancementSignals;
     }
 
-    public void setAdvancementSignals(com.aether.weave.plugin.runtime.WeaveAdvancementSignals signals) {
-        advancementSignals = signals;
-    }
-
-    public boolean canCraft(Player player, WeavePlayerManager.Session session, RuneRecipeSpec recipe) {
+    public boolean canCraft(Player player, PlayerSession session, RuneRecipeSpec recipe) {
         return checkRequirements(player, session, recipe) == null;
     }
 
-    public ForgeOutcome craft(Player player, WeaveRegistrySnapshot snap, WeavePlayerManager.Session session, RuneRecipeSpec recipe) {
+    public ForgeOutcome craft(Player player, WeaveRegistrySnapshot snap, PlayerSession session, RuneRecipeSpec recipe) {
         ForgeOutcome fail = checkRequirements(player, session, recipe);
         if (fail != null) return fail;
 
@@ -78,7 +81,7 @@ public final class RuneForgeService {
         return ForgeOutcome.ok("forge.crafted");
     }
 
-    private @Nullable ForgeOutcome checkRequirements(Player player, WeavePlayerManager.Session session, RuneRecipeSpec recipe) {
+    private @Nullable ForgeOutcome checkRequirements(Player player, PlayerSession session, RuneRecipeSpec recipe) {
         if (recipe.requiredAspect() != null && recipe.requiredAspectLevel() > 0) {
             DisciplineProgress dp = session.state().disciplines().get(recipe.requiredAspect());
             int lv = dp != null ? dp.level() : 1;

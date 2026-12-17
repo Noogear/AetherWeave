@@ -1,4 +1,4 @@
-# 14 条以太织造台配方（消耗原版/CraftEngine材料 + 经验等级 + 以太织丝，锻造可交易实体符文与连携桥）
+# 以太织造台配方
 recipes:
   forge_chain_conduit:
     name: "<aqua>织造 · 连锁传导符文</aqua>"

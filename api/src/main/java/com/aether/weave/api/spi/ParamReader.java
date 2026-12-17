@@ -76,10 +76,6 @@ public final class ParamReader {
         return bn.isConstant() ? bn.constantValue() != 0.0 : fallback;
     }
 
-    public BoundNumber<VarScope> boolNumber(String key, boolean fallback) {
-        return ctx.number(params.get(key), fallback ? 1.0 : 0.0);
-    }
-
     public String str(String key, String fallback) {
         Object v = params.get(key);
         return v != null ? v.toString() : fallback;

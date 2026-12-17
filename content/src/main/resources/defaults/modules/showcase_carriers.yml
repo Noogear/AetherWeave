@@ -1,0 +1,33 @@
+# 物品与世界规则载体示例
+modules:
+  frostbite_blade_passive:
+    name: "<aqua>寒霜之刃 · 武器词条</aqua>"
+    icon: DIAMOND_SWORD
+    lore: "持有剑类武器且处于水中暴击时，附加寒霜减速与 2.5 点额外冰伤"
+    attach:
+      kind: ITEM
+      slot: MAIN_HAND
+      matcher: "#swords"
+    rules:
+      - id: sword_crit_chill
+        on: crit
+        when: ["in_water"]
+        cd: 3s
+        do:
+          - damage: { target: victim, amount: 2.5, element: frost }
+          - potion: { target: victim, type: slowness, amp: 1, duration: 2s }
+          - tag: { target: victim, tag: state.marked.frostbite, duration: 4s }
+
+  nether_ember_resonance:
+    name: "<#f97316>下界余烬环境法则</#f97316>"
+    icon: MAGMA_CREAM
+    lore: "仅在下界世界生效：暴击额外点燃目标 2 秒"
+    attach:
+      kind: GLOBAL
+      worlds: [world_nether]
+    rules:
+      - id: nether_crit_ignite
+        on: crit
+        cd: 4s
+        do:
+          - ignite: { target: victim, duration: 2s }

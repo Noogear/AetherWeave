@@ -24,6 +24,10 @@ public record DisplayMeta(
         icon = (icon == null || icon.isBlank()) ? "BOOK" : icon.trim();
     }
 
+    public static DisplayMeta minimal(String name) {
+        return new DisplayMeta(name, "", List.of(), "BOOK", null, null, false);
+    }
+
     public List<String> effectiveLore(boolean unlocked) {
         if (!unlocked && !brief.isBlank()) {
             return List.of(brief);

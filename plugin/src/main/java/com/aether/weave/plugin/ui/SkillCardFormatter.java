@@ -4,37 +4,26 @@ import com.aether.config.paper.MessageBundle;
 import com.aether.math.MathEngine;
 import com.aether.text.placeholder.PapiSlotBinder;
 import com.aether.weave.api.WeaveKey;
-import com.aether.weave.api.model.BehaviorSpec;
+import com.aether.weave.api.fold.*;
 import com.aether.weave.api.model.BudgetMode;
-import com.aether.weave.api.model.DomainDefinitions.AugmentDefinition;
 import com.aether.weave.api.model.DomainDefinitions.DisciplineDefinition;
 import com.aether.weave.api.model.DomainDefinitions.ResourceDefinition;
-import com.aether.weave.api.model.SkillDefinition;
-import com.aether.weave.api.model.TriggerSpec;
 import com.aether.weave.api.profile.ProfileModels.DisciplineProgress;
 import com.aether.weave.api.profile.ProfileModels.PlayerWeaveView;
 import com.aether.weave.api.profile.ProfileModels.SkillProgress;
-import com.aether.weave.engine.augment.AugmentCompiler;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.graph.GraphCompiler.CompiledNode;
-import com.aether.weave.engine.runtime.CompiledPlayerWeave;
 import com.aether.weave.engine.runtime.LearningTransactionEngine;
 import org.bukkit.Material;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.OptionalDouble;
+import java.util.*;
 
-import static com.aether.weave.plugin.ui.AugmentSummaryFormatter.msg;
+import static com.aether.weave.plugin.ui.WeaveTextHelper.msg;
 
 /**
- * Shared player-facing skill card typography builder feeding SparrowUI menus,
- * Paper 26.3 skill detail dialogs, and vanilla packet advancement trees.
- * Automatically derives localized trigger, held-item, cooldown, cost, level pips,
- * prerequisite display names, and context-adaptive click hints for every skill.
+ * Shared player-facing skill card typography builder for SparrowUI menus, Paper 26.3 dialogs, and advancements.
+ * Renders {@link FoldModule} views, active/locked rule hints, triggers, cooldowns, and resource chips.
  */
 public final class SkillCardFormatter {
 
@@ -47,9 +36,7 @@ public final class SkillCardFormatter {
     }
 
     public static String levelIndicator(int lv, int max) {
-        if (max <= 1) {
-            return lv > 0 ? "<#fbbf24>★</#fbbf24>" : "<#475569>☆</#475569>";
-        }
+        if (max <= 1) return lv > 0 ? "<#fbbf24>★</#fbbf24>" : "<#475569>☆</#475569>";
         if (max <= 5) {
             int filled = Math.max(0, Math.min(max, lv));
             return "<#fbbf24>" + "●".repeat(filled) + "</#fbbf24><#334155>" + "○".repeat(max - filled)
@@ -58,25 +45,25 @@ public final class SkillCardFormatter {
         return "<#cbd5e1>Lv." + lv + "/" + max + "</#cbd5e1>";
     }
 
-    public static String typeBadge(MessageBundle msgs, Locale loc, SkillDefinition skill) {
-        for (var tag : skill.tags()) {
+    public static String typeBadge(MessageBundle msgs, Locale loc, FoldModule skill) {
+        for (var tag : skill.baseTags()) {
             if ("skill.keystone".equals(tag.value())) {
                 return msg(msgs, loc, "card.badge-keystone", "<#c084fc>[Keystone]</#c084fc>");
             }
         }
-        for (BehaviorSpec b : skill.behaviors()) {
-            TriggerSpec t = b.trigger();
-            if (t instanceof TriggerSpec.Toggle) return msg(msgs, loc, "card.badge-toggle", "<#fbbf24>[Toggle]</#fbbf24>");
-            if (t instanceof TriggerSpec.Charge) return msg(msgs, loc, "card.badge-charge", "<#38bdf8>[Charge]</#38bdf8>");
-            if (t instanceof TriggerSpec.ActiveInput) return msg(msgs, loc, "card.badge-active", "<#60a5fa>[Active]</#60a5fa>");
+        for (FoldRule r : skill.rules()) {
+            FoldTrigger t = r.trigger();
+            if (t instanceof FoldTrigger.Toggle) return msg(msgs, loc, "card.badge-toggle", "<#fbbf24>[Toggle]</#fbbf24>");
+            if (t instanceof FoldTrigger.Charge) return msg(msgs, loc, "card.badge-charge", "<#38bdf8>[Charge]</#38bdf8>");
+            if (t instanceof FoldTrigger.ActiveInput) return msg(msgs, loc, "card.badge-active", "<#60a5fa>[Active]</#60a5fa>");
         }
         return msg(msgs, loc, "card.badge-passive", "<#4ade80>[Passive]</#4ade80>");
     }
 
-    public static boolean isPurePassive(SkillDefinition skill) {
-        for (BehaviorSpec b : skill.behaviors()) {
-            TriggerSpec t = b.trigger();
-            if (t instanceof TriggerSpec.ActiveInput || t instanceof TriggerSpec.Toggle || t instanceof TriggerSpec.Charge) {
+    public static boolean isPurePassive(FoldModule skill) {
+        for (FoldRule r : skill.rules()) {
+            FoldTrigger t = r.trigger();
+            if (t instanceof FoldTrigger.ActiveInput || t instanceof FoldTrigger.Toggle || t instanceof FoldTrigger.Charge) {
                 return false;
             }
         }
@@ -88,27 +75,21 @@ public final class SkillCardFormatter {
             Locale loc,
             @Nullable PlayerWeaveView view,
             CompiledNode node,
-            SkillDefinition skill,
+            FoldModule skill,
             int lv,
             int max,
             boolean equipped
     ) {
         if (lv >= max) {
-            return equipped
-                    ? msg(msgs, loc, "card.status-max", "<#fbbf24>★ MAX</#fbbf24>")
+            return equipped ? msg(msgs, loc, "card.status-max", "<#fbbf24>★ MAX</#fbbf24>")
                     : msg(msgs, loc, "card.status-disabled", "<#94a3b8>○ Unequipped</#94a3b8>");
         }
         if (lv > 0) {
-            return equipped
-                    ? msg(msgs, loc, "card.status-active", "<#4ade80>● Active</#4ade80>")
+            return equipped ? msg(msgs, loc, "card.status-active", "<#4ade80>● Active</#4ade80>")
                     : msg(msgs, loc, "card.status-disabled", "<#94a3b8>○ Unequipped</#94a3b8>");
         }
-        if (view != null && isConflicting(view, node)) {
-            return msg(msgs, loc, "card.status-conflict", "<#f87171>⊘ Conflict</#f87171>");
-        }
-        if (view != null && arePrereqsMet(view, skill)) {
-            return msg(msgs, loc, "card.status-unlockable", "<#38bdf8>◆ Unlockable</#38bdf8>");
-        }
+        if (view != null && isConflicting(view, node)) return msg(msgs, loc, "card.status-conflict", "<#f87171>⊘ Conflict</#f87171>");
+        if (view != null && arePrereqsMet(view, skill)) return msg(msgs, loc, "card.status-unlockable", "<#38bdf8>◆ Unlockable</#38bdf8>");
         return msg(msgs, loc, "card.status-locked", "<#64748b>🔒 Locked</#64748b>");
     }
 
@@ -116,53 +97,43 @@ public final class SkillCardFormatter {
             WeaveRegistrySnapshot snap,
             MessageBundle msgs,
             Locale loc,
-            SkillDefinition skill,
+            FoldModule skill,
             int evalLevel,
             int discLevel,
             int masterLevel
     ) {
-        BehaviorSpec primary = pickPrimaryBehavior(skill, evalLevel);
+        FoldRule primary = pickPrimaryRule(skill);
         if (primary == null) return "";
-        Map<String, Double> env = CompiledPlayerWeave.evaluateStaticVars(skill, Math.max(1, evalLevel), 0, discLevel, masterLevel, discLevel, 0);
+        Map<String, Double> env = Map.of(
+                "level", (double) Math.max(1, evalLevel),
+                "max_level", (double) skill.maxLevel(),
+                "discipline_level", (double) discLevel,
+                "master_level", (double) masterLevel
+        );
         List<String> chips = new ArrayList<>(4);
 
-        TriggerSpec trig = primary.trigger();
-        String trigKey = switch (trig) {
-            case TriggerSpec.ActiveInput ai -> ai.inputId();
-            case TriggerSpec.Toggle tog -> tog.gestureId();
-            case TriggerSpec.Charge ch -> ch.inputId();
-            case TriggerSpec.Periodic _ -> "tick";
-            case TriggerSpec.PassiveState _ -> "passive";
-            case TriggerSpec.Lifecycle lc -> "lifecycle_" + lc.phaseId();
-            case TriggerSpec.Reactive r -> r.eventId();
-        };
+        String trigKey = primary.trigger().triggerKey();
         String trigLabel = msg(msgs, loc, "trigger." + trigKey, "");
-        if (!trigLabel.isEmpty()) {
-            chips.add("<#cbd5e1>" + trigLabel + "</#cbd5e1>");
-        }
+        if (!trigLabel.isEmpty()) chips.add("<#cbd5e1>" + trigLabel + "</#cbd5e1>");
 
-        String held = extractHeldItemLabel(primary.when(), msgs, loc);
-        if (!held.isEmpty()) {
-            chips.add("<#94a3b8>" + held + "</#94a3b8>");
-        }
+        String held = extractHeldItemLabel(primary.predicates(), msgs, loc);
+        if (!held.isEmpty()) chips.add("<#94a3b8>" + held + "</#94a3b8>");
 
-        if (primary.cooldown().durationFormula() != null && !primary.cooldown().durationFormula().isBlank()) {
-            String cdText = formatTicksExpr(primary.cooldown().durationFormula(), env);
+        GateSpec gate = primary.gate();
+        if (gate.cooldown().durationFormula() != null && !gate.cooldown().durationFormula().isBlank()) {
+            String cdText = formatTicksExpr(gate.cooldown().durationFormula(), env);
             if (!cdText.isEmpty() && !"0s".equals(cdText)) {
                 chips.add(msg(msgs, loc, "card.chip-cd", "<#fbbf24>⏱ {cd}</#fbbf24>").replace("{cd}", cdText));
             }
         }
-
-        for (var rc : primary.cost().resources().entrySet()) {
+        for (var rc : gate.cost().resources().entrySet()) {
             ResourceDefinition rd = snap.resources().get(rc.getKey());
             String amtText = formatNumExpr(rc.getValue(), env);
             if (amtText.isEmpty() || "0".equals(amtText)) continue;
             String color = rd != null ? rd.color() : "<#38bdf8>";
             String name = rd != null ? (rd.symbol().isEmpty() ? WeaveTextHelper.resolveMarkup(msgs, loc, rd.displayName()) : rd.symbol()) : rc.getKey();
             String chip = color + name + " " + amtText;
-            if (primary.cost().refundOnMiss()) {
-                chip += msg(msgs, loc, "card.refund-on-miss", "");
-            }
+            if (gate.cost().refundOnMiss()) chip += msg(msgs, loc, "card.refund-on-miss", "");
             chips.add(chip);
         }
         return String.join(" <#334155>·</#334155> ", chips);
@@ -176,16 +147,17 @@ public final class SkillCardFormatter {
             CompiledNode node,
             BudgetMode budgetMode,
             int maxSockets,
-            List<AugmentDefinition> socketed,
+            List<FoldModule> socketed,
             boolean hasDiscount
     ) {
-        SkillDefinition skill = node.skill();
+        FoldModule skill = node.skill();
+        AttachmentSpec.Skill sk = skill.asSkill();
         SkillProgress sp = view != null ? view.skills().get(skill.id()) : null;
         int lv = view != null ? view.effectiveLevel(skill.id()) : 0;
-        int max = skill.progression().maxLevel();
+        int max = skill.maxLevel();
         boolean learned = sp != null && sp.learnedLevel() > 0;
         boolean equipped = !learned || sp.equipped();
-        DisciplineProgress dp = view != null ? view.disciplines().get(skill.disciplineId()) : null;
+        DisciplineProgress dp = (view != null && sk != null) ? view.disciplines().get(sk.disciplineId()) : null;
         int discLv = dp != null ? dp.level() : 1;
         int masterLv = view != null ? view.masterLevel() : 1;
 
@@ -205,10 +177,7 @@ public final class SkillCardFormatter {
         }
 
         List<String> reqs = formatRequirementsAndConflicts(snap, msgs, loc, view, node, skill, true);
-        if (!reqs.isEmpty()) {
-            out.add("");
-            out.addAll(reqs);
-        }
+        if (!reqs.isEmpty()) { out.add(""); out.addAll(reqs); }
 
         if (maxSockets > 0 || !socketed.isEmpty()) {
             out.add("");
@@ -216,8 +185,7 @@ public final class SkillCardFormatter {
                     .replace("{used}", String.valueOf(socketed.size()))
                     .replace("{max}", String.valueOf(maxSockets));
             if (!socketed.isEmpty()) {
-                String summary = AugmentSummaryFormatter.format(snap, msgs, loc,
-                        AugmentCompiler.summarize(socketed, hasDiscount, snap.runtimeRules().augmentPenaltyDiscount()));
+                String summary = WeaveTextHelper.formatAugmentSummary(snap, msgs, loc, socketed, hasDiscount, snap.runtimeRules().augmentPenaltyDiscount());
                 if (!summary.isEmpty()) sockLine += " <#334155>·</#334155> " + summary;
             }
             out.add(sockLine);
@@ -241,7 +209,6 @@ public final class SkillCardFormatter {
             out.add(msg(msgs, loc, "card.cost-cap", "<#94a3b8>Cap {cap}</#94a3b8>").replace("{cap}", String.valueOf(capCost)));
         }
 
-        // Context-adaptive interaction hints (omit inapplicable actions)
         List<String> hints = new ArrayList<>(4);
         if (lv == 0 && (view == null || (!isConflicting(view, node) && arePrereqsMet(view, skill)))) {
             hints.add(msg(msgs, loc, "card.hint-learn", "<#4ade80>Left</#4ade80> <#94a3b8>Learn</#94a3b8>"));
@@ -253,9 +220,7 @@ public final class SkillCardFormatter {
             hints.add(msg(msgs, loc, equipped ? "card.hint-unequip" : "card.hint-equip",
                     equipped ? "<#c084fc>Shift+L</#c084fc> <#94a3b8>Unequip</#94a3b8>" : "<#c084fc>Shift+L</#c084fc> <#94a3b8>Equip</#94a3b8>"));
         }
-        if (learned) {
-            hints.add(msg(msgs, loc, "card.hint-respec", "<#f87171>Shift+R</#f87171> <#94a3b8>Reset</#94a3b8>"));
-        }
+        if (learned) hints.add(msg(msgs, loc, "card.hint-respec", "<#f87171>Shift+R</#f87171> <#94a3b8>Reset</#94a3b8>"));
         for (int i = 0; i < hints.size(); i += 2) {
             if (i + 1 < hints.size()) out.add(hints.get(i) + "   " + hints.get(i + 1));
             else out.add(hints.get(i));
@@ -270,12 +235,13 @@ public final class SkillCardFormatter {
             PlayerWeaveView view,
             CompiledNode node
     ) {
-        SkillDefinition skill = node.skill();
+        FoldModule skill = node.skill();
+        AttachmentSpec.Skill sk = skill.asSkill();
         SkillProgress sp = view.skills().get(skill.id());
         int lv = view.effectiveLevel(skill.id());
-        int max = skill.progression().maxLevel();
+        int max = skill.maxLevel();
         boolean equipped = sp == null || sp.learnedLevel() <= 0 || sp.equipped();
-        DisciplineProgress dp = view.disciplines().get(skill.disciplineId());
+        DisciplineProgress dp = sk != null ? view.disciplines().get(sk.disciplineId()) : null;
         int discLv = dp != null ? dp.level() : 1;
 
         List<String> out = new ArrayList<>(8);
@@ -293,39 +259,40 @@ public final class SkillCardFormatter {
             Locale loc,
             @Nullable PlayerWeaveView view,
             CompiledNode node,
-            SkillDefinition skill,
+            FoldModule skill,
             boolean includeAllParents
     ) {
+        AttachmentSpec.Skill sk = skill.asSkill();
+        if (sk == null) return List.of();
         List<String> out = new ArrayList<>();
-        List<WeaveKey> parents = includeAllParents ? skill.graph().parents() : node.extraParents();
+        List<WeaveKey> parents = includeAllParents ? sk.graph().parents() : node.extraParents();
         for (WeaveKey pk : parents) {
             boolean met = view != null && view.effectiveLevel(pk) > 0;
             if (includeAllParents && met) continue;
-            SkillDefinition pd = snap.skill(pk);
-            String pn = pd != null ? WeaveTextHelper.resolveMarkup(msgs, loc, pd.display().name()) : pk.key();
+            FoldModule pd = snap.skill(pk);
+            String pn = pd != null ? WeaveTextHelper.resolveMarkup(msgs, loc, pd.baseDisplay().name()) : pk.key();
             out.add(msg(msgs, loc, met ? "advancement.req-met" : "advancement.req-unmet", "{name}").replace("{name}", pn));
         }
-        for (WeaveKey rk : skill.unlockGate().requiredSkills()) {
+        for (WeaveKey rk : sk.unlockGate().requiredSkills()) {
             if (parents.contains(rk)) continue;
             boolean met = view != null && view.effectiveLevel(rk) > 0;
             if (includeAllParents && met) continue;
-            SkillDefinition rd = snap.skill(rk);
-            String rn = rd != null ? WeaveTextHelper.resolveMarkup(msgs, loc, rd.display().name()) : rk.key();
+            FoldModule rd = snap.skill(rk);
+            String rn = rd != null ? WeaveTextHelper.resolveMarkup(msgs, loc, rd.baseDisplay().name()) : rk.key();
             out.add(msg(msgs, loc, met ? "advancement.req-met" : "advancement.req-unmet", "{name}").replace("{name}", rn));
         }
-        for (var rd : skill.unlockGate().requiredDisciplines().entrySet()) {
+        for (var rd : sk.unlockGate().requiredDisciplines().entrySet()) {
             DisciplineProgress rdp = view != null ? view.disciplines().get(rd.getKey()) : null;
             boolean met = (rdp != null ? rdp.level() : 1) >= rd.getValue();
             if (includeAllParents && met) continue;
             DisciplineDefinition dd = snap.discipline(rd.getKey());
             String dn = dd != null ? WeaveTextHelper.resolveMarkup(msgs, loc, dd.display().name()) : rd.getKey().key();
             out.add(msg(msgs, loc, met ? "advancement.req-disc-met" : "advancement.req-disc-unmet", "{name} Lv.{level}")
-                    .replace("{name}", dn)
-                    .replace("{level}", String.valueOf(rd.getValue())));
+                    .replace("{name}", dn).replace("{level}", String.valueOf(rd.getValue())));
         }
         for (WeaveKey ck : node.allConflicts()) {
-            SkillDefinition cd = snap.skill(ck);
-            String cn = cd != null ? WeaveTextHelper.resolveMarkup(msgs, loc, cd.display().name()) : ck.key();
+            FoldModule cd = snap.skill(ck);
+            String cn = cd != null ? WeaveTextHelper.resolveMarkup(msgs, loc, cd.baseDisplay().name()) : ck.key();
             out.add(msg(msgs, loc, "advancement.conflict-line", "<#f87171>✖ {name}</#f87171>").replace("{name}", cn));
         }
         return out;
@@ -338,63 +305,50 @@ public final class SkillCardFormatter {
         return false;
     }
 
-    public static boolean arePrereqsMet(PlayerWeaveView view, SkillDefinition skill) {
-        for (WeaveKey p : skill.graph().parents()) {
+    public static boolean arePrereqsMet(PlayerWeaveView view, FoldModule skill) {
+        AttachmentSpec.Skill sk = skill.asSkill();
+        if (sk == null) return true;
+        for (WeaveKey p : sk.graph().parents()) {
             if (view.effectiveLevel(p) <= 0) return false;
         }
-        for (var rd : skill.unlockGate().requiredDisciplines().entrySet()) {
+        for (var rd : sk.unlockGate().requiredDisciplines().entrySet()) {
             DisciplineProgress rdp = view.disciplines().get(rd.getKey());
             if ((rdp != null ? rdp.level() : 1) < rd.getValue()) return false;
         }
-        for (WeaveKey rs : skill.unlockGate().requiredSkills()) {
+        for (WeaveKey rs : sk.unlockGate().requiredSkills()) {
             if (view.effectiveLevel(rs) <= 0) return false;
         }
         return true;
     }
 
-    private static @Nullable BehaviorSpec pickPrimaryBehavior(SkillDefinition skill, int level) {
-        BehaviorSpec fallback = null;
-        for (BehaviorSpec b : skill.behaviors()) {
-            if (!b.activeAtLevel(level)) continue;
-            if (b.trigger() instanceof TriggerSpec.ActiveInput
-                    || b.trigger() instanceof TriggerSpec.Toggle
-                    || b.trigger() instanceof TriggerSpec.Charge) {
-                return b;
-            }
-            if (fallback == null) fallback = b;
+    private static @Nullable FoldRule pickPrimaryRule(FoldModule skill) {
+        FoldRule fallback = null;
+        for (FoldRule r : skill.rules()) {
+            FoldTrigger t = r.trigger();
+            if (t instanceof FoldTrigger.ActiveInput || t instanceof FoldTrigger.Toggle || t instanceof FoldTrigger.Charge) return r;
+            if (fallback == null && !(t instanceof FoldTrigger.Always)) fallback = r;
         }
-        return fallback != null ? fallback : (skill.behaviors().isEmpty() ? null : skill.behaviors().getFirst());
+        return fallback != null ? fallback : (skill.rules().isEmpty() ? null : skill.rules().getFirst());
     }
 
-    private static String extractHeldItemLabel(List<String> when, MessageBundle msgs, Locale loc) {
-        for (String cond : when) {
-            if (cond == null) continue;
-            String s = cond.trim();
-            String low = s.toLowerCase(Locale.ROOT);
-            if ("empty-hand".equals(low) || "empty_hand".equals(low) || "unarmed".equals(low)) {
-                return msg(msgs, loc, "item-group.empty_hand", "空手");
-            }
-            if ("dual-wielding".equals(low) || "dual_wielding".equals(low)) {
-                return msg(msgs, loc, "item-group.dual_wielding", "双持武器");
-            }
-            String arg = null;
-            if ((low.startsWith("holding(") || low.startsWith("holding ")) && s.endsWith(")")) {
-                int l = s.indexOf('(');
-                if (l >= 0) arg = s.substring(l + 1, s.length() - 1).trim();
-            } else if (low.startsWith("holding:")) {
-                arg = s.substring("holding:".length()).trim();
-            }
-            if (arg != null && !arg.isEmpty()) {
-                if (arg.startsWith("#")) {
-                    String g = arg.substring(1).toLowerCase(Locale.ROOT).replace('-', '_');
-                    return msg(msgs, loc, "item-group." + g, arg);
+    private static String extractHeldItemLabel(List<PredicateNode> preds, MessageBundle msgs, Locale loc) {
+        for (PredicateNode p : preds) {
+            if (p instanceof PredicateNode.BitmaskFact bf) {
+                if ("empty_hand".equals(bf.kind())) return msg(msgs, loc, "item-group.empty_hand", "空手");
+                if ("dual_wielding".equals(bf.kind())) return msg(msgs, loc, "item-group.dual_wielding", "双持武器");
+                if ("holding".equals(bf.kind()) && !bf.arg().isEmpty()) {
+                    String arg = bf.arg();
+                    if (arg.startsWith("#")) {
+                        String g = arg.substring(1).toLowerCase(Locale.ROOT).replace('-', '_');
+                        return msg(msgs, loc, "item-group." + g, arg);
+                    }
+                    Material mat = Material.matchMaterial(arg);
+                    if (mat != null) {
+                        String key = (mat.isBlock() ? "block.minecraft." : "item.minecraft.") + mat.getKey().getKey();
+                        return "<lang:" + key + ">";
+                    }
+                    return arg;
                 }
-                Material mat = Material.matchMaterial(arg);
-                if (mat != null) {
-                    String key = (mat.isBlock() ? "block.minecraft." : "item.minecraft.") + mat.getKey().getKey();
-                    return "<lang:" + key + ">";
-                }
-                return arg;
             }
         }
         return "";
@@ -416,18 +370,12 @@ public final class SkillCardFormatter {
     }
 
     private static OptionalDouble tryFold(String expr, Map<String, Double> env) {
-        try {
-            return MathEngine.tryFoldConstant(expr, env, true);
-        } catch (RuntimeException ex) {
-            return OptionalDouble.empty();
-        }
+        try { return MathEngine.tryFoldConstant(expr, env, true); }
+        catch (RuntimeException ex) { return OptionalDouble.empty(); }
     }
 
-    /** MiniMessage-tag-aware soft wrapper counting wide CJK glyphs as 2 columns and tags as 0. */
     static List<String> softWrapMiniMessage(String text, int maxCols) {
-        if (text == null || text.isEmpty() || visibleWidth(text) <= maxCols) {
-            return List.of(text != null ? text : "");
-        }
+        if (text == null || text.isEmpty() || visibleWidth(text) <= maxCols) return List.of(text != null ? text : "");
         List<String> lines = new ArrayList<>(2);
         StringBuilder cur = new StringBuilder(text.length());
         int col = 0;
@@ -436,16 +384,9 @@ public final class SkillCardFormatter {
         for (int i = 0; i < len; i++) {
             char c = text.charAt(i);
             cur.append(c);
-            if (c == '<') {
-                inTag = true;
-                continue;
-            }
-            if (inTag) {
-                if (c == '>') inTag = false;
-                continue;
-            }
-            int w = isWide(c) ? 2 : 1;
-            col += w;
+            if (c == '<') { inTag = true; continue; }
+            if (inTag) { if (c == '>') inTag = false; continue; }
+            col += isWide(c) ? 2 : 1;
             if (col >= maxCols && i + 1 < len && canBreakAfter(c)) {
                 lines.add(cur.toString().trim());
                 cur.setLength(0);
@@ -457,8 +398,7 @@ public final class SkillCardFormatter {
     }
 
     private static int visibleWidth(String s) {
-        int col = 0;
-        boolean inTag = false;
+        int col = 0; boolean inTag = false;
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
             if (c == '<') { inTag = true; continue; }

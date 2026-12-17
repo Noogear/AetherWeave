@@ -5,8 +5,8 @@ import com.aether.config.core.ResourceProvider;
 import com.aether.config.paper.MessageBundle;
 import com.aether.config.yaml.YamlFormat;
 import com.aether.dialog.BootstrapDialogRegistrar;
-import com.aether.kernel.AetherBootstrap;
 import io.papermc.paper.plugin.bootstrap.BootstrapContext;
+import io.papermc.paper.plugin.bootstrap.PluginBootstrap;
 import org.jetbrains.annotations.NotNull;
 
 import java.io.IOException;
@@ -20,7 +20,7 @@ import java.util.Locale;
  * Paper 26.3 bootstrapper mounting AetherWeave's {@code quick-action} dialog entries into the
  * native Minecraft ESC Pause Screen / Quick Actions menu via {@link BootstrapDialogRegistrar}.
  */
-public final class AetherWeaveBootstrap extends AetherBootstrap {
+public final class AetherWeaveBootstrap implements PluginBootstrap {
 
     private static final List<String> BOOTSTRAP_DEFAULTS = List.of(
             "lang/zh_CN.yml",
@@ -30,7 +30,7 @@ public final class AetherWeaveBootstrap extends AetherBootstrap {
     );
 
     @Override
-    protected void onBootstrap(@NotNull BootstrapContext context) {
+    public void bootstrap(@NotNull BootstrapContext context) {
         Path dataDir = context.getDataDirectory();
         try {
             extractMissing(dataDir);

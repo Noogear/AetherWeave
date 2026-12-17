@@ -3,13 +3,15 @@ package com.aether.weave.plugin.loom;
 import com.aether.config.paper.MessageBundle;
 import com.aether.item.CustomItemRegistry;
 import com.aether.weave.api.WeaveKey;
-import com.aether.weave.api.model.DomainDefinitions.AugmentDefinition;
+import com.aether.weave.api.fold.AttachmentSpec;
+import com.aether.weave.api.fold.FoldModule;
 import com.aether.weave.api.model.LoomModels;
 import com.aether.weave.api.model.LoomModels.*;
 import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.runtime.LearningTransactionEngine;
 import com.aether.weave.engine.runtime.ProfileState;
-import com.aether.weave.plugin.runtime.WeavePlayerManager;
+import com.aether.weave.plugin.player.PlayerSession;
+import com.aether.weave.plugin.player.PlayerSessionStore;
 import com.aether.weave.plugin.ui.HudCompositor;
 import com.aether.weave.plugin.ui.WeaveTextHelper;
 import net.kyori.adventure.text.Component;
@@ -50,7 +52,7 @@ public final class RuneItemService implements Listener {
     private final NamespacedKey keyTileKind;
     private final NamespacedKey keyTileId;
     private final NamespacedKey keyDustAmount;
-    private final WeavePlayerManager players;
+    private final PlayerSessionStore players;
     private final HudCompositor hud;
     private final Supplier<WeaveRegistrySnapshot> snapshotSupplier;
     private final Supplier<MessageBundle> messagesSupplier;
@@ -58,7 +60,7 @@ public final class RuneItemService implements Listener {
 
     public RuneItemService(
             Plugin plugin,
-            WeavePlayerManager players,
+            PlayerSessionStore players,
             HudCompositor hud,
             Supplier<WeaveRegistrySnapshot> snapshotSupplier,
             Supplier<MessageBundle> messagesSupplier
@@ -87,41 +89,46 @@ public final class RuneItemService implements Listener {
     }
 
     public @Nullable ItemStack createTileItem(WeaveRegistrySnapshot snap, WeaveKey tileId, int amount) {
-        AugmentDefinition aug = snap.augment(tileId);
-        if (aug != null) return createRuneItem(aug, amount);
-        ConduitDefinition con = snap.conduit(tileId);
-        if (con != null) return createConduitItem(con, amount);
+        FoldModule aug = snap.rune(tileId);
+        if (aug != null && aug.asRune() != null) return createRuneItem(aug, amount);
+        FoldModule con = snap.conduit(tileId);
+        if (con != null && con.asConduit() != null) return createConduitItem(con, amount);
         return null;
     }
 
-    public ItemStack createRuneItem(AugmentDefinition aug, int amount) {
-        ItemStack stack = resolveBaseItem(aug.itemId(), aug.display().icon(), aug.rarity().defaultMaterial());
+    public ItemStack createRuneItem(FoldModule aug, int amount) {
+        AttachmentSpec.Rune spec = aug.asRune();
+        RuneRarity rarity = spec != null ? spec.rarity() : RuneRarity.COMMON;
+        RuneTopology topology = spec != null ? spec.topology() : RuneTopology.CROSS;
+        int loadCost = spec != null ? spec.loadCost() : 1;
+        String itemId = spec != null ? spec.itemId() : null;
+        ItemStack stack = resolveBaseItem(itemId, aug.baseDisplay().icon(), rarity.defaultMaterial());
         stack.setAmount(Math.max(1, Math.min(64, amount)));
         ItemMeta meta = stack.getItemMeta();
         if (meta != null) {
             MessageBundle msgs = messagesSupplier.get();
             Locale loc = msgs != null ? msgs.defaultLocale() : Locale.SIMPLIFIED_CHINESE;
-            String rarityLabel = rarityLabel(msgs, loc, aug.rarity());
-            String topoLabel = topologyLabel(msgs, loc, aug.topology());
-            meta.displayName(noItalic(MM.deserialize(aug.rarity().colorTag() + "✦ " + aug.display().name())));
+            String rarityLabel = rarityLabel(msgs, loc, rarity);
+            String topoLabel = topologyLabel(msgs, loc, topology);
+            meta.displayName(noItalic(MM.deserialize(rarity.colorTag() + "✦ " + aug.baseDisplay().name())));
             List<Component> lore = new ArrayList<>();
             lore.add(noItalic(MM.deserialize(langOr(msgs, loc, "rune.item-meta",
                     "<#94a3b8>Rarity:</#94a3b8> {rarity} <#475569>|</#475569> <#94a3b8>Pattern:</#94a3b8> <#38bdf8>{topology}</#38bdf8> <#475569>|</#475569> <#94a3b8>Load:</#94a3b8> <#fbbf24>{load}</#fbbf24>")
                     .replace("{rarity}", rarityLabel)
                     .replace("{topology}", topoLabel)
-                    .replace("{load}", String.valueOf(aug.loadCost())))));
-            for (String line : aug.display().effectiveLore(true)) {
+                    .replace("{load}", String.valueOf(loadCost)))));
+            for (String line : aug.baseDisplay().effectiveLore(true)) {
                 lore.add(noItalic(MM.deserialize("<#e2e8f0>" + line + "</#e2e8f0>")));
             }
             lore.add(noItalic(MM.deserialize(langOr(msgs, loc, "rune.item-diagram-header", "<#64748b>Coverage (◈Rune ▣Reach):</#64748b>"))));
-            for (String rowLine : renderTopologyDiagram(aug.topology(), false)) {
+            for (String rowLine : renderTopologyDiagram(topology, false)) {
                 lore.add(noItalic(MM.deserialize("  " + rowLine)));
             }
             lore.add(Component.empty());
             lore.add(noItalic(MM.deserialize(langOr(msgs, loc, "rune.item-hint-1", "<#4ade80>▶ Right-click to absorb</#4ade80>"))));
             lore.add(noItalic(MM.deserialize(langOr(msgs, loc, "rune.item-hint-2", "<#64748b>Max rank converts to Loom Dust · Tradable</#64748b>"))));
             meta.lore(lore);
-            if (aug.rarity().ordinal() >= RuneRarity.RARE.ordinal()) {
+            if (rarity.ordinal() >= RuneRarity.RARE.ordinal()) {
                 meta.addEnchant(Enchantment.UNBREAKING, 1, true);
                 meta.addItemFlags(ItemFlag.HIDE_ENCHANTS);
             }
@@ -133,20 +140,24 @@ public final class RuneItemService implements Listener {
         return stack;
     }
 
-    public ItemStack createConduitItem(ConduitDefinition con, int amount) {
-        ItemStack stack = resolveBaseItem(con.itemId(), con.display().icon(), con.rarity().defaultMaterial());
+    public ItemStack createConduitItem(FoldModule con, int amount) {
+        AttachmentSpec.Conduit spec = con.asConduit();
+        RuneRarity rarity = spec != null ? spec.rarity() : RuneRarity.RARE;
+        int loadCost = spec != null ? spec.loadCost() : 2;
+        String itemId = spec != null ? spec.itemId() : null;
+        ItemStack stack = resolveBaseItem(itemId, con.baseDisplay().icon(), rarity.defaultMaterial());
         stack.setAmount(Math.max(1, Math.min(64, amount)));
         ItemMeta meta = stack.getItemMeta();
         if (meta != null) {
             MessageBundle msgs = messagesSupplier.get();
             Locale loc = msgs != null ? msgs.defaultLocale() : Locale.SIMPLIFIED_CHINESE;
-            meta.displayName(noItalic(MM.deserialize(con.rarity().colorTag() + "⇄ " + con.display().name())));
+            meta.displayName(noItalic(MM.deserialize(rarity.colorTag() + "⇄ " + con.baseDisplay().name())));
             List<Component> lore = new ArrayList<>();
             lore.add(noItalic(MM.deserialize(langOr(msgs, loc, "rune.conduit-meta",
                     "<#94a3b8>Type:</#94a3b8> <#f59e0b>Conduit</#f59e0b> <#475569>|</#475569> <#94a3b8>Rarity:</#94a3b8> {rarity} <#475569>|</#475569> <#94a3b8>Load:</#94a3b8> <#fbbf24>{load}</#fbbf24>")
-                    .replace("{rarity}", rarityLabel(msgs, loc, con.rarity()))
-                    .replace("{load}", String.valueOf(con.loadCost())))));
-            for (String line : con.display().effectiveLore(true)) {
+                    .replace("{rarity}", rarityLabel(msgs, loc, rarity))
+                    .replace("{load}", String.valueOf(loadCost)))));
+            for (String line : con.baseDisplay().effectiveLore(true)) {
                 lore.add(noItalic(MM.deserialize("<#e2e8f0>" + line + "</#e2e8f0>")));
             }
             lore.add(Component.empty());
@@ -199,7 +210,7 @@ public final class RuneItemService implements Listener {
         if (!isWeaveItem(item)) return;
 
         Player player = event.getPlayer();
-        WeavePlayerManager.Session session = players.session(player.getUniqueId());
+        PlayerSession session = players.session(player.getUniqueId());
         WeaveRegistrySnapshot snap = snapshotSupplier.get();
         if (session == null || snap == null) return;
 
@@ -235,15 +246,15 @@ public final class RuneItemService implements Listener {
         RuneRarity rarity;
         String displayName;
         if (kind == TileKind.CONDUIT) {
-            ConduitDefinition con = snap.conduit(key);
-            if (con == null) return;
-            rarity = con.rarity();
-            displayName = con.display().name();
+            FoldModule con = snap.conduit(key);
+            if (con == null || con.asConduit() == null) return;
+            rarity = con.asConduit().rarity();
+            displayName = con.baseDisplay().name();
         } else {
-            AugmentDefinition aug = snap.augment(key);
-            if (aug == null) return;
-            rarity = aug.rarity();
-            displayName = aug.display().name();
+            FoldModule aug = snap.rune(key);
+            if (aug == null || aug.asRune() == null) return;
+            rarity = aug.asRune().rarity();
+            displayName = aug.baseDisplay().name();
         }
 
         int consume = player.isSneaking() ? item.getAmount() : 1;

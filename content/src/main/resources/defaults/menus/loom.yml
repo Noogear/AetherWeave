@@ -1,4 +1,4 @@
-# 以太织机 2D 空间编织矩阵（100% 声明式布局，未来接入 CraftEngine 54 格背景贴图只需改 title 与 # 材质）
+# 以太织机 2D 空间编织矩阵布局
 title: '<lang:ui.loom.title>'
 options:
   min-click-delay: 80

@@ -71,3 +71,12 @@ aetherPlugin {
     pluginName.set("AetherWeave")
     bundleProjects.set(listOf(":api", ":engine", ":content"))
 }
+
+tasks.register<JavaExec>("exportStudioSchema") {
+    group = "aether"
+    description = "Exports SSOT weaveSchema.json from AetherWeave Java descriptors into AetherStudio"
+    dependsOn("testClasses")
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("com.aether.weave.plugin.studio.StudioSchemaExportMain")
+    args(rootProject.projectDir.parentFile.resolve("AetherStudio/src/generated/weaveSchema.json").absolutePath)
+}

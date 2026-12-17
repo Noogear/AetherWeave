@@ -1,11 +1,16 @@
+# 核心技能模板
 name: "<#c084fc>{skill}</#c084fc>"
 icon: NETHER_STAR
 glow: true
 lore:
   brief: "不可升级的奇点核心技能。"
-  detail: "在此填写奇点技能的完整机制与代价。"
+  detail: "通过多张增量规则卡组合自定义终局机制与代价。"
 capacity-cost: 2
 advancement: { frame: CHALLENGE }
 tags: [skill.keystone]
-on-passive:
-  do: []
+rules:
+  - id: keystone_aura
+    on: always
+    do:
+      - aura.stat: { key: crit_chance, op: add, amount: 0.08 }
+      - view.append_lore: "<#c084fc>✦ 奇点效果: 暴击率 +8%</#c084fc>"

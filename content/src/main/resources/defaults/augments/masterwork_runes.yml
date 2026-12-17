@@ -1,5 +1,5 @@
-# 12 枚高阶/织造专属/大师级符文（主要通过以太织造台锻造、高阶里程碑或玩家交易流通）
-augments:
+# 高阶与大师级织机符文
+runes:
   prism_splitter:
     name: "<gradient:#38bdf8:#fbbf24>棱镜散射大师符文</gradient>"
     icon: PRISMARINE_SHARD
@@ -11,10 +11,14 @@ augments:
     unlock: manual
     compatible-tags: [delivery.projectile]
     unique-group: split
-    split-projectile: 2
-    homing: true
-    damage-multiplier: 1.10
-    cost-multiplier: 1.25
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.split_projectile: 2
+          - patch.homing: true
+          - patch.damage_mult: 1.10
+          - patch.cost_mult: 1.25
 
   tempest_arc:
     name: "<gradient:#eab308:#38bdf8>风暴雷弧大师符文</gradient>"
@@ -27,10 +31,14 @@ augments:
     unlock: manual
     compatible-tags: [skill.active]
     unique-group: chain
-    convert-damage-type: lightning
-    chain-entities: 3
-    damage-multiplier: 1.18
-    cost-multiplier: 1.30
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.convert_damage_type: { element: lightning, ratio: 1.0 }
+          - patch.chain_entities: 3
+          - patch.damage_mult: 1.18
+          - patch.cost_mult: 1.30
 
   eternal_echo:
     name: "<gradient:#c084fc:#ec4899>永恒回响大师符文</gradient>"
@@ -43,10 +51,13 @@ augments:
     unlock: manual
     compatible-tags: [skill.active]
     unique-group: echo
-    echo-delay: 5t
-    echo-power: 0.55
-    cooldown-multiplier: 0.85
-    cost-multiplier: 1.35
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.echo_recast: { delay: 5t, power: 0.55 }
+          - patch.cooldown_mult: 0.85
+          - patch.cost_mult: 1.35
 
   aegis_bastion:
     name: "<gold>圣盾壁垒史诗符文</gold>"
@@ -58,10 +69,11 @@ augments:
     lore: "施法时赋予 <gold>5 点</gold>强力护盾并净化负面状态"
     unlock: { discipline: architect, level: 12 }
     compatible-tags: [skill.active]
-    append-effects:
-      - to: self
-        run:
-          - shield: 5
+    rules:
+      - id: patch
+        on: always
+        do:
+          - shield: { target: self, amount: 5, duration: 10s }
           - cleanse-debuffs: true
 
   void_singularity:
@@ -75,11 +87,14 @@ augments:
     unlock: manual
     compatible-tags: [skill.active]
     unique-group: element_convert
-    convert-damage-type: void
-    damage-multiplier: 1.30
-    cost-multiplier: 1.30
-    append-effects:
-      - pull: 0.7
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.convert_damage_type: { element: void, ratio: 1.0 }
+          - patch.damage_mult: 1.30
+          - patch.cost_mult: 1.30
+          - pull: { target: victim, power: 0.7 }
 
   chrono_overclock:
     name: "<gold>时序超频史诗符文</gold>"
@@ -92,9 +107,13 @@ augments:
     unlock: manual
     compatible-tags: [skill.active]
     unique-group: cd_mod
-    cooldown-multiplier: 0.70
-    charge-bonus: 1
-    cost-multiplier: 1.20
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.cooldown_mult: 0.70
+          - patch.charge_bonus: 1
+          - patch.cost_mult: 1.20
 
   sanguine_harvest:
     name: "<dark_red>血宴收割稀有符文</dark_red>"
@@ -107,11 +126,13 @@ augments:
     unlock: { discipline: sanguine, level: 10 }
     compatible-tags: [skill.active]
     unique-group: power_scale
-    damage-multiplier: 1.25
-    cost-multiplier: 1.15
-    append-effects:
-      - to: self
-        run: [{ heal: 2.5 }]
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.damage_mult: 1.25
+          - patch.cost_mult: 1.15
+          - heal: { target: self, amount: 2.5 }
 
   titan_breaker:
     name: "<#f97316>泰坦破甲史诗符文</#f97316>"
@@ -124,11 +145,14 @@ augments:
     unlock: { discipline: kinetic, level: 12 }
     compatible-tags: [skill.active]
     unique-group: power_scale
-    damage-multiplier: 1.40
-    cooldown-multiplier: 1.15
-    append-effects:
-      - knockback: 0.75
-      - potion: "weakness 2 3s"
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.damage_mult: 1.40
+          - patch.cooldown_mult: 1.15
+          - push: { target: victim, power: 0.75, y: 0.25 }
+          - potion: { target: victim, type: weakness, amp: 2, duration: 3s }
 
   zephyr_momentum:
     name: "<aqua>疾风动量符文</aqua>"
@@ -140,12 +164,13 @@ augments:
     lore: "施法后获得 3 秒迅捷 II 与跳跃提升，缩短冷却 <green>-10%</green>"
     unlock: { discipline: verdant, level: 8 }
     compatible-tags: [skill.active]
-    cooldown-multiplier: 0.90
-    append-effects:
-      - to: self
-        run:
-          - potion: "speed 2 3s"
-          - potion: "jump_boost 1 3s"
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.cooldown_mult: 0.90
+          - potion: { target: self, type: speed, amp: 2, duration: 3s }
+          - potion: { target: self, type: jump_boost, amp: 1, duration: 3s }
 
   glacial_shatter:
     name: "<#38bdf8>极冰碎裂稀有符文</#38bdf8>"
@@ -157,10 +182,13 @@ augments:
     lore: "技能伤害 <green>+22%</green>，命中冻结减速并叠加霜寒标记"
     unlock: { discipline: conduit, level: 10 }
     compatible-tags: [skill.active]
-    damage-multiplier: 1.22
-    append-effects:
-      - potion: "slowness 2 3s"
-      - tag: "+state.marked.frostbite 6s"
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.damage_mult: 1.22
+          - potion: { target: victim, type: slowness, amp: 2, duration: 3s }
+          - tag: { target: victim, tag: state.marked.frostbite, duration: 6s }
 
   venom_bloom:
     name: "<dark_green>疫毒盛放稀有符文</dark_green>"
@@ -172,9 +200,12 @@ augments:
     lore: "命中附加剧毒 II 与瘟疫印记，配合蚀血尸爆触发全屏毒爆"
     unlock: { discipline: arcanum, level: 8 }
     compatible-tags: [skill.active]
-    append-effects:
-      - potion: "poison 2 4s"
-      - tag: "+state.plague 7s"
+    rules:
+      - id: patch
+        on: always
+        do:
+          - potion: { target: victim, type: poison, amp: 2, duration: 4s }
+          - tag: { target: victim, tag: state.plague, duration: 7s }
 
   astral_convergence:
     name: "<gradient:#60a5fa:#f472b6>星穹汇聚大师符文</gradient>"
@@ -186,7 +217,11 @@ augments:
     lore: "全能放射核心：伤害 <green>+20%</green>、范围 <green>+25%</green>、冷却 <green>-15%</green>、消耗 <green>-15%</green>"
     unlock: manual
     compatible-tags: [skill.active]
-    damage-multiplier: 1.20
-    radius-multiplier: 1.25
-    cooldown-multiplier: 0.85
-    cost-multiplier: 0.85
+    rules:
+      - id: patch
+        on: always
+        do:
+          - patch.damage_mult: 1.20
+          - patch.radius_mult: 1.25
+          - patch.cooldown_mult: 0.85
+          - patch.cost_mult: 0.85

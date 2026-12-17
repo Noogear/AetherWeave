@@ -26,6 +26,7 @@ class BuiltinContentPackTest {
         List<String> resources = pack.defaultYamlResources();
         assertFalse(resources.isEmpty(), "defaults/manifest.txt must list default YAML resources");
         assertTrue(resources.contains("config.yml"), "config.yml must be included in manifest");
+        assertTrue(resources.contains("modules/showcase_carriers.yml"), "Showcase carrier pack must be in manifest");
         for (String rel : resources) {
             assertNotNull(pack.getClass().getClassLoader().getResource("defaults/" + rel),
                     "Missing classpath resource for manifest entry: defaults/" + rel);
@@ -70,7 +71,7 @@ class BuiltinContentPackTest {
         pack.registerPrimitives(fake);
         assertFalse(registered.get(Category.TRIGGER).isEmpty(), "Triggers must be registered");
         assertFalse(registered.get(Category.CUE).isEmpty(), "Cues must be registered");
-        assertFalse(registered.get(Category.EFFECT).isEmpty(), "Effects must be registered");
+        assertTrue(registered.get(Category.EFFECT).isEmpty(), "Unimplemented attribute metadata remnant must be removed");
         assertFalse(modules.isEmpty(), "Tier 3 MechanicModules must be registered");
     }
 }

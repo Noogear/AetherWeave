@@ -11,6 +11,7 @@ import com.aether.weave.engine.compile.WeaveRegistrySnapshot;
 import com.aether.weave.engine.registry.DefaultStrandRegistry;
 import com.aether.weave.engine.runtime.LearningTransactionEngine.XpGainOutcome;
 import com.aether.weave.engine.runtime.ProfileState;
+import com.aether.weave.plugin.player.PlayerSession;
 import com.aether.weave.plugin.ui.HudCompositor;
 import com.aether.weave.plugin.ui.HudCompositor.Priority;
 import net.kyori.adventure.bossbar.BossBar;
@@ -260,7 +261,7 @@ class HudCompositorTest {
             UUID playerId,
             Player player,
             WeaveRegistrySnapshot snap,
-            WeavePlayerManager.Session session,
+            PlayerSession session,
             MessageBundle messages
     ) {
         void tick() {
@@ -289,7 +290,7 @@ class HudCompositorTest {
                     default -> null;
                 }
         );
-        WeavePlayerManager.Session session = new WeavePlayerManager.Session(
+        PlayerSession session = new PlayerSession(
                 new ProfileState(pid, 1L), new EntityTagContainer(snap.slots().tags()));
         session.loadResourcesFromState(snap);
         AtomicLong clock = new AtomicLong(0L);

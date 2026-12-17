@@ -85,35 +85,25 @@ public final class StrandRuntime {
         default double papiDouble(int papiSlot) { return 0.0; }
         default @Nullable String papiString(int papiSlot) { return null; }
 
+        Map<String, Integer> BUILTIN_SLOTS = Map.ofEntries(
+                Map.entry("hp", VAR_HP), Map.entry("max_hp", VAR_MAX_HP), Map.entry("hp_pct", VAR_HP_PCT),
+                Map.entry("food", VAR_FOOD), Map.entry("y", VAR_Y), Map.entry("event_damage", VAR_EVENT_DAMAGE),
+                Map.entry("fall_distance", VAR_FALL_DISTANCE),
+                Map.entry("player_speed", VAR_PLAYER_SPEED), Map.entry("vel_speed", VAR_PLAYER_SPEED),
+                Map.entry("exp_amount", VAR_EXP_AMOUNT),
+                Map.entry("charge_pct", VAR_CHARGE_PCT), Map.entry("bow_force", VAR_CHARGE_PCT),
+                Map.entry("count_amount", VAR_COUNT_AMOUNT), Map.entry("target_hp", VAR_TARGET_HP),
+                Map.entry("target_max_hp", VAR_TARGET_MAX_HP), Map.entry("target_hp_pct", VAR_TARGET_HP_PCT),
+                Map.entry("distance", VAR_DISTANCE), Map.entry("target_count", VAR_TARGET_COUNT),
+                Map.entry("bounce_index", VAR_BOUNCE_INDEX), Map.entry("stacks", VAR_STACKS),
+                Map.entry("state_current", VAR_STATE_CURRENT), Map.entry("state_trigger_count", VAR_STATE_TRIGGER_COUNT),
+                Map.entry("state_remainder", VAR_STATE_REMAINDER), Map.entry("level", VAR_LEVEL),
+                Map.entry("master_level", VAR_MASTER_LEVEL), Map.entry("held_enchant_count", VAR_HELD_ENCHANT_COUNT),
+                Map.entry("active_effect_count", VAR_ACTIVE_EFFECT_COUNT)
+        );
+
         static int builtinSlot(String name) {
-            return switch (name) {
-                case "hp" -> VAR_HP;
-                case "max_hp" -> VAR_MAX_HP;
-                case "hp_pct" -> VAR_HP_PCT;
-                case "food" -> VAR_FOOD;
-                case "y" -> VAR_Y;
-                case "event_damage" -> VAR_EVENT_DAMAGE;
-                case "fall_distance" -> VAR_FALL_DISTANCE;
-                case "player_speed", "vel_speed" -> VAR_PLAYER_SPEED;
-                case "exp_amount" -> VAR_EXP_AMOUNT;
-                case "charge_pct", "bow_force" -> VAR_CHARGE_PCT;
-                case "count_amount" -> VAR_COUNT_AMOUNT;
-                case "target_hp" -> VAR_TARGET_HP;
-                case "target_max_hp" -> VAR_TARGET_MAX_HP;
-                case "target_hp_pct" -> VAR_TARGET_HP_PCT;
-                case "distance" -> VAR_DISTANCE;
-                case "target_count" -> VAR_TARGET_COUNT;
-                case "bounce_index" -> VAR_BOUNCE_INDEX;
-                case "stacks" -> VAR_STACKS;
-                case "state_current" -> VAR_STATE_CURRENT;
-                case "state_trigger_count" -> VAR_STATE_TRIGGER_COUNT;
-                case "state_remainder" -> VAR_STATE_REMAINDER;
-                case "level" -> VAR_LEVEL;
-                case "master_level" -> VAR_MASTER_LEVEL;
-                case "held_enchant_count" -> VAR_HELD_ENCHANT_COUNT;
-                case "active_effect_count" -> VAR_ACTIVE_EFFECT_COUNT;
-                default -> -1;
-            };
+            return BUILTIN_SLOTS.getOrDefault(name, -1);
         }
     }
 
@@ -309,7 +299,6 @@ public final class StrandRuntime {
         int preferenceBit(String prefKey);
         boolean hasPreferenceBit(int bit);
         default String preferenceChoice(String prefKey, String fallback) { return fallback; }
-        default double preferenceNumber(String prefKey, double fallback) { return fallback; }
         default boolean ignorePlacedBlocks() { return false; }
         /** Active world name when compiling a player's per-world profile, or {@code null} if world-agnostic. */
         default @Nullable String worldName() { return null; }
@@ -320,7 +309,6 @@ public final class StrandRuntime {
 
         Predicate<Material> blockMatcher(String spec);
         Predicate<ItemStack> itemMatcher(String spec);
-        String resolveStatusAlias(String rawName);
         Map<Material, Material> blockCycle(String cycleId);
         Set<String> allowedStations();
         int hardMaxBlocks();
@@ -397,53 +385,24 @@ public final class StrandRuntime {
         default <T> Optional<T> capability(Class<T> type) { return Optional.ofNullable(capabilityOrNull(type)); }
     }
 
-    @FunctionalInterface
-    public interface CompiledCondition {
+    @FunctionalInterface public interface CompiledCondition {
         CompiledCondition ALWAYS_TRUE = (_, _) -> true;
         CompiledCondition ALWAYS_FALSE = (_, _) -> false;
         boolean test(InvocationContext ctx, @Nullable LivingEntity target);
     }
-
-    @FunctionalInterface
-    public interface ConditionCompiler {
-        CompiledCondition compile(String argument, CompileContext ctx);
-    }
-
-    @FunctionalInterface
-    public interface CompiledEffect {
+    @FunctionalInterface public interface ConditionCompiler { CompiledCondition compile(String argument, CompileContext ctx); }
+    @FunctionalInterface public interface CompiledEffect {
         CompiledEffect NOOP = (_, _) -> 0;
         int execute(InvocationContext ctx, TargetSet targets);
     }
-
-    @FunctionalInterface
-    public interface EffectCompiler {
-        CompiledEffect compile(EffectNode node, CompileContext ctx);
-    }
-
-    @FunctionalInterface
-    public interface CompiledTargeter {
-        TargetSet resolve(InvocationContext ctx, @Nullable Location originOverride);
-    }
-
-    @FunctionalInterface
-    public interface TargeterCompiler {
-        CompiledTargeter compile(TargeterSpec spec, CompileContext ctx);
-    }
-
-    @FunctionalInterface
-    public interface CompiledDelivery {
+    @FunctionalInterface public interface EffectCompiler { CompiledEffect compile(EffectNode node, CompileContext ctx); }
+    @FunctionalInterface public interface CompiledTargeter { TargetSet resolve(InvocationContext ctx, @Nullable Location originOverride); }
+    @FunctionalInterface public interface TargeterCompiler { CompiledTargeter compile(TargeterSpec spec, CompileContext ctx); }
+    @FunctionalInterface public interface CompiledDelivery {
         int deliver(InvocationContext ctx, CompiledTargeter targeter, CompiledEffect[] effects, CompiledEffect[] afterEffects);
     }
-
-    @FunctionalInterface
-    public interface DeliveryCompiler {
-        CompiledDelivery compile(DeliverySpec spec, CompileContext ctx);
-    }
-
-    @FunctionalInterface
-    public interface ModifierHandler {
-        void apply(InvocationContext ctx, ModifierOp op, double value);
-    }
+    @FunctionalInterface public interface DeliveryCompiler { CompiledDelivery compile(DeliverySpec spec, CompileContext ctx); }
+    @FunctionalInterface public interface ModifierHandler { void apply(InvocationContext ctx, ModifierOp op, double value); }
 
     /**
      * Reusable trigger event payload with lazy {@link #origin} initialization
@@ -457,79 +416,31 @@ public final class StrandRuntime {
         public @Nullable Location origin;
         public @Nullable Event rawEvent;
         public @Nullable Player allyPlayer;
-        public double eventDamage;
-        public double fallDistance;
-        public double playerSpeed;
-        public double expAmount;
-        public double countDelta = 1.0;
-        public double chargePct = 1.0;
-        public boolean fromSpawner;
-        public boolean placedBlock;
-        public boolean internalBreak;
-        public boolean cancelled;
-        public boolean preventDeath;
-        public boolean preserveExp;
-        public boolean autoSmelt;
-        public boolean dropToInventory;
-        public double itemDamageMod = -1.0;
-        public double expMod = -1.0;
-        public double foodMod = -1.0;
-        public double anvilCostMod = -1.0;
-        public double anvilMaxCost = -1.0;
-        public double anvilMaterialRepair;
-        public double lapisRefundChance;
-        public double potionDurationMult = 1.0;
+        public double eventDamage, fallDistance, playerSpeed, expAmount, anvilMaterialRepair, lapisRefundChance;
+        public double countDelta = 1.0, chargePct = 1.0, potionDurationMult = 1.0;
+        public double itemDamageMod = -1.0, expMod = -1.0, foodMod = -1.0, anvilCostMod = -1.0, anvilMaxCost = -1.0;
+        public boolean fromSpawner, placedBlock, internalBreak, cancelled, preventDeath, preserveExp, autoSmelt, dropToInventory;
 
-        public TriggerPayload(Player actor, String triggerKey) {
-            this(actor, triggerKey, null);
-        }
+        public TriggerPayload(Player actor, String triggerKey) { this(actor, triggerKey, null); }
 
         public TriggerPayload(Player actor, String triggerKey, @Nullable Location origin) {
-            this.actor = actor;
-            this.triggerKey = triggerKey;
-            this.origin = origin;
+            this.actor = actor; this.triggerKey = triggerKey; this.origin = origin;
         }
 
         public void reset(Player actor, String triggerKey, @Nullable Location origin) {
-            this.actor = actor;
-            this.triggerKey = triggerKey;
-            this.origin = origin;
-            this.primaryEntity = null;
-            this.eventBlock = null;
-            this.rawEvent = null;
-            this.allyPlayer = null;
-            this.eventDamage = 0.0;
-            this.fallDistance = 0.0;
-            this.playerSpeed = 0.0;
-            this.expAmount = 0.0;
-            this.countDelta = 1.0;
-            this.chargePct = 1.0;
-            this.fromSpawner = false;
-            this.placedBlock = false;
-            this.internalBreak = false;
-            this.cancelled = false;
-            this.preventDeath = false;
-            this.preserveExp = false;
-            this.autoSmelt = false;
-            this.dropToInventory = false;
-            this.itemDamageMod = -1.0;
-            this.expMod = -1.0;
-            this.foodMod = -1.0;
-            this.anvilCostMod = -1.0;
-            this.anvilMaxCost = -1.0;
-            this.anvilMaterialRepair = 0.0;
-            this.lapisRefundChance = 0.0;
-            this.potionDurationMult = 1.0;
+            this.actor = actor; this.triggerKey = triggerKey; this.origin = origin;
+            this.primaryEntity = null; this.eventBlock = null; this.rawEvent = null; this.allyPlayer = null;
+            this.eventDamage = 0.0; this.fallDistance = 0.0; this.playerSpeed = 0.0; this.expAmount = 0.0;
+            this.anvilMaterialRepair = 0.0; this.lapisRefundChance = 0.0;
+            this.countDelta = 1.0; this.chargePct = 1.0; this.potionDurationMult = 1.0;
+            this.itemDamageMod = -1.0; this.expMod = -1.0; this.foodMod = -1.0; this.anvilCostMod = -1.0; this.anvilMaxCost = -1.0;
+            this.fromSpawner = false; this.placedBlock = false; this.internalBreak = false; this.cancelled = false;
+            this.preventDeath = false; this.preserveExp = false; this.autoSmelt = false; this.dropToInventory = false;
         }
 
         public void releaseRefs() {
-            this.actor = null;
-            this.triggerKey = null;
-            this.primaryEntity = null;
-            this.eventBlock = null;
-            this.origin = null;
-            this.rawEvent = null;
-            this.allyPlayer = null;
+            this.actor = null; this.triggerKey = null; this.primaryEntity = null;
+            this.eventBlock = null; this.origin = null; this.rawEvent = null; this.allyPlayer = null;
         }
     }
 

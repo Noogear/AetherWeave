@@ -1,4 +1,4 @@
-# 15 项跨织脉共鸣（在以太织机 5×7 矩阵中将两条不同织脉的技能相邻或用连携桥连通即可自动激活，零额外负载！）
+# 跨织脉共鸣技能配置
 skills:
   spellblade:
     name: "<gradient:#f97316:#38bdf8>共鸣 · 魔刃交响</gradient>"
@@ -13,15 +13,17 @@ skills:
       disciplines: { kinetic: 10, conduit: 10 }
     advancement: { frame: CHALLENGE }
     tags: [skill.resonance, skill.passive, skill.reactive]
-    on-passive:
-      do: [{ stat: { id: elemental_power, add: 10 } }]
-    on-crit:
-      cd: 2s
-      target: victim
-      do:
-        - damage: { amount: "5 + stat(elemental_power) * 0.25", element: magic }
-        - to: self
-          run: [{ shield: 3 }]
+    rules:
+      - id: aura
+        on: always
+        do:
+          - aura.stat: { key: elemental_power, op: add, amount: 10 }
+      - id: crit_burst
+        on: crit
+        cd: 2s
+        do:
+          - damage: { target: victim, amount: "5 + stat.elemental_power * 0.25", element: magic }
+          - shield: { target: self, amount: 3, duration: 6s }
 
   phantom_blade:
     name: "<gradient:#f97316:#eab308>共鸣 · 幻影流刃</gradient>"
@@ -36,14 +38,17 @@ skills:
       disciplines: { kinetic: 10, chronos: 10 }
     advancement: { frame: CHALLENGE }
     tags: [skill.resonance, skill.passive, skill.reactive]
-    on-passive:
-      do:
-        - stat: { id: dodge_chance, add: 0.10 }
-        - stat: { id: cooldown_haste, add: 0.10 }
-    on-crit:
-      cd: 3s
-      target: self
-      do: [{ potion: "speed 2 2s" }]
+    rules:
+      - id: aura
+        on: always
+        do:
+          - aura.stat: { key: dodge_chance, op: add, amount: 0.10 }
+          - aura.stat: { key: cooldown_haste, op: add, amount: 0.10 }
+      - id: crit_speed
+        on: crit
+        cd: 3s
+        do:
+          - potion: { target: self, type: speed, amp: 2, duration: 2s }
 
   crimson_reaper:
     name: "<gradient:#ef4444:#991b1b>共鸣 · 猩红收割者</gradient>"
@@ -58,15 +63,17 @@ skills:
       disciplines: { kinetic: 10, sanguine: 10 }
     advancement: { frame: CHALLENGE }
     tags: [skill.resonance, skill.passive, skill.reactive]
-    on-passive:
-      do: [{ stat: { id: lifesteal, add: 0.08 } }]
-    on-kill:
-      cd: 2s
-      do:
-        - to: self
-          run: [{ heal: 4 }]
-        - to: { type: sphere, radius: 4, team: enemy, max: 6 }
-          run: [{ damage: { amount: 5, element: physical } }]
+    rules:
+      - id: aura
+        on: always
+        do:
+          - aura.stat: { key: lifesteal, op: add, amount: 0.08 }
+      - id: kill_cleave
+        on: kill
+        cd: 2s
+        do:
+          - heal: { target: self, amount: 4 }
+          - damage: { target: { type: sphere, origin: self, radius: 4, team: enemy, max: 6 }, amount: 5, element: physical }
 
   sky_striker:
     name: "<gradient:#f97316:#fbbf24>共鸣 · 凌空战匠</gradient>"
@@ -81,13 +88,16 @@ skills:
       disciplines: { kinetic: 10, architect: 10 }
     advancement: { frame: CHALLENGE }
     tags: [skill.resonance, skill.reactive]
-    on-melee-attack:
-      when: ["!on-ground"]
-      modifiers:
-        damage: "* 1.25"
-    on-fall-land:
-      modifiers:
-        damage: "* 0.5"
+    rules:
+      - id: air_strike
+        on: melee_attack
+        when: ["!on_ground"]
+        modifiers:
+          damage: "* 1.25"
+      - id: safe_land
+        on: fall_land
+        modifiers:
+          damage: "* 0.5"
 
   shadow_duelist:
     name: "<gradient:#ef4444:#a855f7>共鸣 · 秘典剑影</gradient>"
@@ -97,17 +107,22 @@ skills:
     conflict-group: resonance
     lore:
       brief: "锋势 × 秘典 跨织脉共鸣"
-      detail: "主手武器每拥有 1 种附魔，近战伤害额外 +0.8 且常驻暴击率 +8%"
+      detail: "常驻暴击率 +8%，手持近战武器攻击额外追加 2.5 点奥术剑影伤害"
     require:
       disciplines: { kinetic: 10, arcanum: 10 }
     advancement: { frame: CHALLENGE }
     tags: [skill.resonance, skill.passive, skill.reactive]
-    on-passive:
-      do: [{ stat: { id: crit_chance, add: 0.08 } }]
-    on-melee-attack:
-      when: ["held_enchant_count > 0"]
-      modifiers:
-        damage: "+ held_enchant_count * 0.8"
+    rules:
+      - id: aura
+        on: always
+        do:
+          - aura.stat: { key: crit_chance, op: add, amount: 0.08 }
+      - id: arcane_edge
+        on: melee_attack
+        when: ["holding:#swords"]
+        cd: 1s
+        do:
+          - damage: { target: victim, amount: 2.5, element: magic }
 
   blood_flame:
     name: "<gradient:#38bdf8:#dc2626>共鸣 · 血焰织咒</gradient>"
@@ -122,17 +137,18 @@ skills:
       disciplines: { conduit: 10, sanguine: 10 }
     advancement: { frame: CHALLENGE }
     tags: [skill.resonance, skill.reactive]
-    on-skill-cast:
-      cd: 2s
-      target: self
-      do: [{ heal: 2 }]
-    on-kill:
-      cd: 2s
-      do:
-        - to: { type: sphere, radius: 4, team: enemy, max: 6 }
-          run:
-            - damage: { amount: 5, element: fire }
-            - ignite: 3s
+    rules:
+      - id: cast_sustain
+        on: skill_cast
+        cd: 2s
+        do:
+          - heal: { target: self, amount: 2 }
+      - id: kill_burn
+        on: kill
+        cd: 2s
+        do:
+          - damage: { target: { type: sphere, origin: victim, radius: 4, team: enemy, max: 6 }, amount: 5, element: fire }
+          - ignite: { target: { type: sphere, origin: victim, radius: 4, team: enemy, max: 6 }, duration: 3s }
 
   storm_angler:
     name: "<gradient:#38bdf8:#4ade80>共鸣 · 碧潮雷歌</gradient>"
@@ -147,17 +163,20 @@ skills:
       disciplines: { conduit: 10, verdant: 10 }
     advancement: { frame: CHALLENGE }
     tags: [skill.resonance, skill.reactive]
-    on-fish:
-      when: ["chance(45%)"]
-      do:
-        - to: { type: sphere, radius: 7, team: ally, max: 6 }
-          run: [{ heal: 5 }]
-        - bonemeal: 5
-      vfx: [{ ref: nature_bloom }]
-    on-harvest:
-      when: ["chance(12%)"]
-      cd: 4s
-      do: [{ bonemeal: 4 }]
+    rules:
+      - id: fish_bloom
+        on: fish
+        when: ["chance(0.45)"]
+        do:
+          - heal: { target: { type: sphere, origin: self, radius: 7, team: ally, max: 6 }, amount: 5 }
+          - bonemeal: { radius: 5, stages: 1 }
+        vfx: [{ ref: nature_bloom }]
+      - id: harvest_bloom
+        on: harvest
+        when: ["chance(0.12)"]
+        cd: 4s
+        do:
+          - bonemeal: { radius: 4, stages: 1 }
 
   aether_architect:
     name: "<gradient:#22d3ee:#c084fc>共鸣 · 以太织构师</gradient>"
@@ -172,8 +191,11 @@ skills:
       disciplines: { conduit: 10, arcanum: 10 }
     advancement: { frame: CHALLENGE }
     tags: [skill.resonance, skill.passive, synergy.center_hubs, synergy.augment_discount]
-    on-passive:
-      do: [{ stat: { id: elemental_power, add: 12 } }]
+    rules:
+      - id: aura
+        on: always
+        do:
+          - aura.stat: { key: elemental_power, op: add, amount: 12 }
 
   chrono_architect:
     name: "<gradient:#eab308:#f472b6>共鸣 · 时序建筑师</gradient>"
@@ -188,11 +210,13 @@ skills:
       disciplines: { chronos: 10, architect: 10 }
     advancement: { frame: CHALLENGE }
     tags: [skill.resonance, skill.passive]
-    on-passive:
-      do:
-        - stat: { id: cooldown_haste, add: 0.14 }
-        - attribute: { id: block_interaction_range, add: 1.5 }
-        - stat: { id: mining_speed, add: 0.20 }
+    rules:
+      - id: aura
+        on: always
+        do:
+          - aura.stat: { key: cooldown_haste, op: add, amount: 0.14 }
+          - aura.attribute: { key: block_interaction_range, op: add, amount: 1.5 }
+          - aura.stat: { key: mining_speed, op: add, amount: 0.20 }
 
   rift_warden:
     name: "<gradient:#c084fc:#dc2626>共鸣 · 裂隙血卫</gradient>"
@@ -207,12 +231,14 @@ skills:
       disciplines: { chronos: 10, sanguine: 10 }
     advancement: { frame: CHALLENGE }
     tags: [skill.resonance, skill.reactive]
-    on-damaged:
-      cd: 8s
-      do:
-        - to: self
-          run: [{ shield: 4 }, { potion: "speed 1 3s" }]
-        - spawn-blood-globe: { heal: 5, duration: 8s }
+    rules:
+      - id: ward_hit
+        on: damaged
+        cd: 8s
+        do:
+          - shield: { target: self, amount: 4, duration: 6s }
+          - potion: { target: self, type: speed, amp: 1, duration: 3s }
+          - spawn-blood-globe: { heal: 5, duration: 8s }
 
   chrono_enchanter:
     name: "<gradient:#eab308:#a855f7>共鸣 · 时光秘学者</gradient>"
@@ -222,22 +248,23 @@ skills:
     conflict-group: resonance
     lore:
       brief: "时空 × 秘典 跨织脉共鸣"
-      detail: "附魔或铁砧锻造时将经验回馈全部织脉并获得 12 秒急迫 II"
+      detail: "附魔或铁砧锻造时将经验回馈全部织脉并获得急迫 II"
     require:
       disciplines: { chronos: 10, arcanum: 10 }
     advancement: { frame: CHALLENGE }
     tags: [skill.resonance, skill.reactive]
-    on-enchant:
-      do:
-        - share-xp-all: { amount: 24 }
-        - to: self
-          run: [{ potion: "haste 2 12s" }]
-    on-anvil-take:
-      cd: 6s
-      do:
-        - share-xp-all: { amount: 16 }
-        - to: self
-          run: [{ potion: "haste 2 10s" }]
+    rules:
+      - id: enchant_xp
+        on: enchant
+        do:
+          - share-xp-all: { amount: 24 }
+          - potion: { target: self, type: haste, amp: 2, duration: 12s }
+      - id: anvil_xp
+        on: anvil_take
+        cd: 6s
+        do:
+          - share-xp-all: { amount: 16 }
+          - potion: { target: self, type: haste, amp: 2, duration: 10s }
 
   warden_of_isle:
     name: "<gradient:#4ade80:#fbbf24>共鸣 · 空岛守望者</gradient>"
@@ -252,11 +279,13 @@ skills:
       disciplines: { verdant: 10, architect: 10 }
     advancement: { frame: CHALLENGE }
     tags: [skill.resonance, skill.passive]
-    on-passive:
-      do:
-        - stat: { id: mining_speed, add: 0.30 }
-        - attribute: { id: block_interaction_range, add: 1.5 }
-        - stat: { id: luck, add: 1.5 }
+    rules:
+      - id: aura
+        on: always
+        do:
+          - aura.stat: { key: mining_speed, op: add, amount: 0.30 }
+          - aura.attribute: { key: block_interaction_range, op: add, amount: 1.5 }
+          - aura.stat: { key: luck, op: add, amount: 1.5 }
 
   alchemical_botanist:
     name: "<gradient:#4ade80:#a855f7>共鸣 · 炼金植术师</gradient>"
@@ -271,15 +300,18 @@ skills:
       disciplines: { verdant: 10, arcanum: 10 }
     advancement: { frame: CHALLENGE }
     tags: [skill.resonance, skill.passive, skill.reactive]
-    on-passive:
-      do: [{ stat: { id: luck, add: 1.5 } }]
-    on-drink-potion:
-      cd: 5s
-      do:
-        - bonemeal: 5
-        - to: self
-          run: [{ heal: 4 }]
-      vfx: [{ ref: nature_bloom }]
+    rules:
+      - id: aura
+        on: always
+        do:
+          - aura.stat: { key: luck, op: add, amount: 1.5 }
+      - id: drink_bloom
+        on: drink_potion
+        cd: 5s
+        do:
+          - bonemeal: { radius: 5, stages: 1 }
+          - heal: { target: self, amount: 4 }
+        vfx: [{ ref: nature_bloom }]
 
   verdant_reaper:
     name: "<gradient:#dc2626:#4ade80>共鸣 · 生息收割者</gradient>"
@@ -294,13 +326,18 @@ skills:
       disciplines: { sanguine: 10, verdant: 10 }
     advancement: { frame: CHALLENGE }
     tags: [skill.resonance, skill.reactive]
-    on-harvest:
-      cd: 3s
-      target: self
-      do: [{ heal: 2 }, { feed: 2 }]
-    on-kill:
-      when: ["chance(30%)"]
-      do: [{ roll-loot: "gathering:hunter_bonus" }]
+    rules:
+      - id: harvest_heal
+        on: harvest
+        cd: 3s
+        do:
+          - heal: { target: self, amount: 2 }
+          - feed: { target: self, amount: 2 }
+      - id: kill_loot
+        on: kill
+        when: ["chance(0.30)"]
+        do:
+          - roll-loot: { pool: "gathering:hunter_bonus" }
 
   void_mason:
     name: "<gradient:#dc2626:#f472b6>共鸣 · 虚空堡垒匠</gradient>"
@@ -310,16 +347,19 @@ skills:
     conflict-group: resonance
     lore:
       brief: "蚀血 × 匠构 跨织脉共鸣"
-      detail: "常驻护甲 +3 与最大生命 +4，放置或挖掘时周期获得防御吸收护盾"
+      detail: "常驻护甲 +3 与最大生命 +4，放置方块时周期获得防御吸收护盾"
     require:
       disciplines: { sanguine: 10, architect: 10 }
     advancement: { frame: CHALLENGE }
     tags: [skill.resonance, skill.passive, skill.reactive]
-    on-passive:
-      do:
-        - attribute: { id: armor, add: 3 }
-        - attribute: { id: max_health, add: 4 }
-    on-block-place:
-      cd: 8s
-      target: self
-      do: [{ shield: 4 }]
+    rules:
+      - id: aura
+        on: always
+        do:
+          - aura.attribute: { key: armor, op: add, amount: 3 }
+          - aura.attribute: { key: max_health, op: add, amount: 4 }
+      - id: build_shield
+        on: block_place
+        cd: 8s
+        do:
+          - shield: { target: self, amount: 4, duration: 8s }
